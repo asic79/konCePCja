@@ -23,7 +23,7 @@ compared with AceDL.
 | The sound DMA's REPEAT n runs the loop n times | #234, PR #235 |
 | The Plus registers read back what a GX4000 gives | #236, PR #237 |
 | A split on the frame's last line starts the next frame | #238, PR #239 |
-| A halted Z80 grants the bus to the DMA | not submitted |
+| A halted Z80 grants the bus to the DMA | #242, PR #243 |
 | Test options: DMA without CPU time, vector bug models, VSYNC log | not for upstream as they are |
 
 ## Settings closest to a GX4000
