@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <cstdio>
 /* gate_array.cpp — the CPC Gate Array Device (clock + raster interrupt slice).
  * See docs/hardware/gate-array-device.md. */
 
@@ -86,6 +88,31 @@ void ga_raster_count(ga_state* g, bool ga_owns_int) {
   }
 }
 
+
+// KONCPC_VSYNC_LOG=<file> (local test aid): one line per VSYNC start: the
+// HSYNCs since the last one (the frame's lines as a monitor counts them).
+static FILE* vs_log_file() {
+  static FILE* f = nullptr;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    const char* p = getenv("KONCPC_VSYNC_LOG");
+    if (p && *p) f = fopen(p, "w");
+  }
+  return f;
+}
+static unsigned g_vs_lines = 0;
+static unsigned long g_vs_frame = 0;
+static void vs_log_hsync() { ++g_vs_lines; }
+static void vs_log_vsync() {
+  if (FILE* f = vs_log_file()) {
+    fprintf(f, "%lu %u\n", g_vs_frame, g_vs_lines);
+    fflush(f);
+  }
+  ++g_vs_frame;
+  g_vs_lines = 0;
+}
+
 void ga_tick(void* self, const Bus* __restrict in, Bus* __restrict out) {
   ga_state* g = self_of(self);
 
@@ -103,9 +130,14 @@ void ga_tick(void* self, const Bus* __restrict in, Bus* __restrict out) {
   g->hsync_prev = in->vid.hsync;
   g->vsync_prev = in->vid.vsync;
 
-  if (hs_rise)
+  if (hs_rise) {
     g->mode = g->req_mode;  // screen mode latches at the start of each line
-  if (vs_rise) g->hs_count = 2;  // arm: resync 2 HSYNCs after VSYNC
+    vs_log_hsync();
+  }
+  if (vs_rise) {
+    g->hs_count = 2;  // arm: resync 2 HSYNCs after VSYNC
+    vs_log_vsync();
+  }
 
   // In Plus mode with a programmable raster interrupt set, the GA's fixed
   // 52-line interrupt defers to the ASIC's (asic-device.md §5). The counter
@@ -205,6 +237,7 @@ void ga_advance(const Device* dev, uint64_t skipped_cycles) {
 void ga_batch_hsync_rise(const Device* dev) {
   ga_state* g = static_cast<ga_state*>(dev->self);
   g->mode = g->req_mode;  // screen mode latches at the start of each line
+  vs_log_hsync();
 }
 
 void ga_batch_hsync_fall(const Device* dev) {
@@ -214,6 +247,7 @@ void ga_batch_hsync_fall(const Device* dev) {
 
 void ga_batch_vsync_rise(const Device* dev) {
   static_cast<ga_state*>(dev->self)->hs_count = 2;
+  vs_log_vsync();
 }
 
 void ga_batch_int_ack(const Device* dev) {

@@ -105,6 +105,7 @@ bool Machine::build(const uint8_t* rom, size_t rom_len) {
   }
   crtc_attach_asic(&cdev_, &adev_);  // Plus split screen (no-op on models 0-2)
   ga_attach_asic(&gdev_, &adev_);    // Plus PRI deference (no-op on models 0-2)
+  asic_set_dma_mem(&mdev_);  // (local test aid: asic.dma_cpu_free's list reads)
   mem_attach_asic(&mdev_,
                   &adev_);  // Plus RMR2 low-ROM remap gate (no-op sans cart)
 

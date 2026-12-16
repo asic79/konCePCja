@@ -1,3 +1,4 @@
+#include <cstdio>
 /* asic.cpp — the Plus / 6128+ ASIC Device: unlock knock + register-page
  * overlay, sprite/palette/config decode, the split screen, the DMA sound
  * sequencer (bus master), and the raster/DMA interrupts with the IM2 vector.
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <new>
 
+#include "memory.h"
 #include "state_load.h"
 
 namespace {
@@ -133,6 +135,26 @@ constexpr int kPalPhaseToPixel = 3;
 // keyboard read every few microseconds under a LOAD every line, no bad
 // read); 0 restores the old behaviour (the LOAD's register stays latched).
 bool g_dma_psg_restore = true;
+// asic.dma_cpu_free (test, default 0): the DMA takes no CPU time (a GX4000
+// loses none to it, not a microsecond a line: dsrtcpc HW-146; AceDL agrees).
+// The list's words are read straight from RAM (the memory Device's peek) with
+// no bus request; the AY writes wait while the CPU has an I/O cycle on the PPI
+// (else a CPU read of the AY between the DMA's select and its re-select reads
+// the DMA's register: a pad read as every button down).
+bool g_dma_cpu_free = false;
+static const Device* g_dma_mem = nullptr;
+static uint8_t g_dma_hi = 0;
+// asic.raster_vector_bug (test, default 0): models of the "Plus Vectored
+// Interrupt Bug", to test software against (docs/TESTPLAN-DISK2.md):
+//   1  every raster acknowledge drives vector 4 (channel 0's) instead of 6
+//   2  every Nth channel 2 acknowledge drives 4 (N: asic.vector_bug_rate)
+//   3  a raster and a DMA request pending together: the vector is 4, the
+//      raster is served (the DMA request stays)
+//   4  the same, but the DMA request is served (the raster request stays)
+int g_raster_vector_bug = 0;
+int g_vector_bug_rate = 50;
+static int g_vb_count = 0;
+static int g_vb_events = 0;
 
 // PPI decode (A11 low; A9..A8 = the port): port A = 0, port C = 2, the
 // control word = 3. BDIR = BC1 = 1 (port C bits 7-6) latches port A as the
@@ -326,14 +348,36 @@ uint8_t dcsr_compose(const asic_state* a) {
 // pending (the bus floats).
 uint8_t asic_ack(asic_state* a) {
   uint8_t vector = 0xFF;
+  const int mode = g_raster_vector_bug;
+  if (mode >= 3 && a->pri_pending) {
+    int c = 2;
+    while (c >= 0 && !a->dma_int[c]) --c;
+    if (c >= 0) {  // both pending: the vector is 4, one of the two served
+      if (++g_vb_events <= 40)
+        fprintf(stderr, "VECTOR-BUG raster + ch%d pending at the acknowledge\n", c);
+      vector = static_cast<uint8_t>(a->int_vector | 4);
+      if (mode == 3) {
+        a->pri_pending = false;
+        a->raster_acked = 1;
+      } else {
+        a->raster_acked = 0;
+        if (!a->dma_keep_status) a->dma_int[c] = 0;
+      }
+      a->page[0x2C0F] = dcsr_compose(a);
+      return vector;
+    }
+  }
   if (a->pri_pending) {
-    vector = static_cast<uint8_t>(a->int_vector | 6);
+    vector = static_cast<uint8_t>(a->int_vector | (mode == 1 ? 4 : 6));
     a->pri_pending = false;
     a->raster_acked = 1;
   } else {
     for (int c = 2; c >= 0; --c) {
       if (!a->dma_int[c]) continue;
       vector = static_cast<uint8_t>(a->int_vector | ((2 - c) * 2));
+      if (mode == 2 && c == 2 && g_vector_bug_rate > 0 &&
+          ++g_vb_count % g_vector_bug_rate == 0)
+        vector = static_cast<uint8_t>(a->int_vector | 4);
       a->raster_acked = 0;
       if (!a->dma_keep_status) a->dma_int[c] = 0;
       break;
@@ -554,9 +598,14 @@ bool dma_service(asic_state* a, const Bus* in, Bus* out) {
     a->dma_phase = DMA_WAIT_BUSAK;
   }
 
-  out->cpu.busrq = true;  // hold the request through the whole burst
+  const bool direct = g_dma_cpu_free && g_dma_mem != nullptr;
+  if (!direct) out->cpu.busrq = true;  // hold the request through the burst
 
   if (a->dma_phase == DMA_WAIT_BUSAK) {
+    if (direct) {
+      a->dma_phase = dma_seek(a) ? DMA_FETCH0 : DMA_IDLE;
+      return false;
+    }
     if (!in->cpu.busak) return false;  // CPU still master → overlay stays live
     a->dma_phase = dma_seek(a) ? DMA_FETCH0 : DMA_IDLE;
     return a->dma_phase != DMA_IDLE;  // a dead cycle after the grant
@@ -565,6 +614,13 @@ bool dma_service(asic_state* a, const Bus* in, Bus* out) {
   const uint16_t src = a->dma_source[a->dma_cur];
   switch (a->dma_phase) {
     case DMA_FETCH0:
+      if (direct) {  // the whole word, without the bus
+        a->dma_lo = mem_peek_ram(g_dma_mem, src);
+        g_dma_hi = mem_peek_ram(g_dma_mem, static_cast<uint16_t>(src + 1));
+        a->dma_phase = DMA_EXEC;
+        break;
+      }
+      [[fallthrough]];
     case DMA_FETCH0_W:
       out->cpu.addr = src;
       out->cpu.mreq = out->cpu.rd = true;
@@ -582,8 +638,8 @@ bool dma_service(asic_state* a, const Bus* in, Bus* out) {
       a->dma_phase = DMA_EXEC;
       break;
     case DMA_EXEC: {
-      const uint16_t instr =
-          static_cast<uint16_t>(a->dma_lo | (in->cpu.data << 8));
+      const uint16_t instr = static_cast<uint16_t>(
+          a->dma_lo | ((direct ? g_dma_hi : in->cpu.data) << 8));
       a->dma_source[a->dma_cur] =
           static_cast<uint16_t>(a->dma_source[a->dma_cur] + 2);
       const bool load = dma_exec(a, a->dma_cur, instr);
@@ -592,6 +648,8 @@ bool dma_service(asic_state* a, const Bus* in, Bus* out) {
       break;
     }
     case DMA_PSG_SEL:  // AY bus: latch the register address (PPI yields, §C-1a)
+      if (direct && in->cpu.iorq && !in->cpu.m1 && !(in->cpu.addr & 0x0800))
+        return false;  // the CPU's I/O cycle on the PPI first
       out->ay.bdir = true;
       out->ay.bc1 = true;
       out->ay.da = a->dma_psg_r;
@@ -616,7 +674,7 @@ bool dma_service(asic_state* a, const Bus* in, Bus* out) {
     default:
       break;
   }
-  return true;  // bus-mastering
+  return !direct;  // bus-mastering
 }
 
 // The programmable raster interrupt fires as HSYNC begins on the programmed
@@ -846,6 +904,10 @@ extern "C" {
 size_t asic_state_size(void) { return sizeof(asic_state); }
 
 void asic_set_dma_psg_restore(int on) { g_dma_psg_restore = on != 0; }
+void asic_set_dma_cpu_free(int on) { g_dma_cpu_free = on != 0; }
+void asic_set_dma_mem(const Device* mem) { g_dma_mem = mem; }
+void asic_set_raster_vector_bug(int mode) { g_raster_vector_bug = mode; }
+void asic_set_vector_bug_rate(int n) { g_vector_bug_rate = n; }
 
 // The SNA v3 "CPC+" chunk (0x8F8 bytes; the cpcwiki / cpctech SNA layout as
 // libretro-cap32 implements it): 0x000 sprite pixels (two per byte, the high

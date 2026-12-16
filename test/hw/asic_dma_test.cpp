@@ -15,6 +15,7 @@
 
 #include "hw/asic.h"
 #include "hw/board.h"
+#include "hw/memory.h"
 #include "hw/psg.h"
 
 namespace {
@@ -962,4 +963,98 @@ TEST(AsicSave, OlderBlobsLoadNewerFieldsAtPowerUp) {
     EXPECT_EQ(asic_batch_int_ack(&r.adev), 0x34);
     EXPECT_FALSE(r.dma_int0()) << "IVR bit 0 = 0 as the blob had it";
   }
+}
+
+// asic.dma_cpu_free (a test option, dsrtcpc HW-146: a GX4000 loses no CPU
+// time to the DMA): the list is read straight from RAM, the bus is never
+// requested, and the AY write waits while the CPU has an I/O cycle on the
+// PPI (else a CPU read of the AY between the DMA's select and its re-select
+// reads the DMA's register).
+namespace {
+struct CpuFreeGuard {
+  CpuFreeGuard() { asic_set_dma_cpu_free(1); }
+  ~CpuFreeGuard() {
+    asic_set_dma_cpu_free(0);
+    asic_set_dma_mem(nullptr);
+  }
+};
+struct FreeRig {
+  std::vector<uint8_t> mmem = std::vector<uint8_t>(mem_state_size());
+  std::vector<uint8_t> amem = std::vector<uint8_t>(asic_state_size());
+  std::vector<uint8_t> pmem = std::vector<uint8_t>(psg_state_size());
+  Device mem{}, asic{}, psg{};
+  Hsync hs{0, 64};
+  Board board{};
+  FreeRig() {
+    mem = mem_init(mmem.data());
+    asic = asic_init(amem.data());
+    psg = psg_init(pmem.data());
+    board_init(&board);
+    board_add(&board, mem);
+    board_add(&board, psg);
+    board_add(&board, asic);
+    board_add(&board, hsync_device(&hs));
+    board_reset(&board);
+    asic_set_plugged(&asic, 1);
+    asic_set_dma_mem(&mem);
+    // the list at 0x8000: LOAD reg 8 = 0x0F, STOP
+    mem_write_ram(&mem, 0x8000, 0x0F);
+    mem_write_ram(&mem, 0x8001, 0x08);
+    mem_write_ram(&mem, 0x8002, 0x20);
+    mem_write_ram(&mem, 0x8003, 0x40);
+    unlock(&board);
+    pgwrite(&board, 0x6C00, 0x00);
+    pgwrite(&board, 0x6C01, 0x80);
+  }
+  // One cycle with the CPU's signals as given (the rest of the bus, the
+  // HSYNC included, as the Devices left it).
+  void cycle(bool iorq, uint16_t addr) {
+    board.bus.cpu = bus_resting().cpu;
+    board.bus.cpu.iorq = iorq;
+    board.bus.cpu.rd = iorq;
+    board.bus.cpu.addr = addr;
+    board_tick(&board);
+  }
+  uint8_t reg8() {
+    PsgRegs pr{};
+    psg_peek(&psg, &pr);
+    return pr.reg[8];
+  }
+};
+}  // namespace
+
+TEST(AsicDmaCpuFree, ListFromRamWithoutTheBus) {
+  CpuFreeGuard g;
+  FreeRig r;
+  pgwrite(&r.board, 0x6C0F, 0x01);
+  bool busrq = false;
+  for (int i = 0; i < 300; ++i) {
+    r.cycle(false, 0);
+    if (r.board.bus.cpu.busrq) busrq = true;
+  }
+  EXPECT_FALSE(busrq) << "no bus request at all";
+  EXPECT_EQ(r.reg8(), 0x0F) << "the LOAD still reached the AY";
+  uint16_t src = 0;
+  uint8_t pre = 0, en = 0;
+  asic_dma_regs(&r.asic, 0, &src, &pre, &en);
+  EXPECT_EQ(src, 0x8004);
+}
+
+TEST(AsicDmaCpuFree, AyWriteWaitsForTheCpusPpiCycle) {
+  CpuFreeGuard g;
+  FreeRig r;
+  pgwrite(&r.board, 0x6C0F, 0x01);
+  // the CPU reads the PPI's port A (the AY) for 300 cycles on end
+  for (int i = 0; i < 300; ++i) r.cycle(true, 0xF400);
+  EXPECT_EQ(r.reg8(), 0x00) << "no AY write during the CPU's PPI cycle";
+  for (int i = 0; i < 300; ++i) r.cycle(false, 0);
+  EXPECT_EQ(r.reg8(), 0x0F) << "the write once the cycle ended";
+}
+
+TEST(AsicDmaCpuFree, OtherIoDoesNotHoldTheAyWrite) {
+  CpuFreeGuard g;
+  FreeRig r;
+  pgwrite(&r.board, 0x6C0F, 0x01);
+  for (int i = 0; i < 300; ++i) r.cycle(true, 0x7F00);  // the Gate Array's port
+  EXPECT_EQ(r.reg8(), 0x0F);
 }

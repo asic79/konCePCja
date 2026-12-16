@@ -3499,6 +3499,9 @@ void loadConfiguration(t_CPC& CPC, const std::string& configFilename) {
                 0x1e;  // OEM is Amstrad, video refresh is 50Hz
   CPC.ram_size = conf.getIntValue("system", "ram_size", 128);
   asic_set_dma_psg_restore(conf.getIntValue("asic", "dma_psg_restore", 1));
+  asic_set_dma_cpu_free(conf.getIntValue("asic", "dma_cpu_free", 0));
+  asic_set_raster_vector_bug(conf.getIntValue("asic", "raster_vector_bug", 0));
+  asic_set_vector_bug_rate(conf.getIntValue("asic", "vector_bug_rate", 50));
   {
     const std::string fill = conf.getStringValue("system", "ram_fill", "0");
     if (const auto parsed = ram_fill_parse(fill)) {

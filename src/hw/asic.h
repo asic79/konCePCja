@@ -40,6 +40,12 @@ size_t asic_state_size(void);
 // asic.dma_psg_restore (config): re-latch the CPU's PSG register after a DMA
 // LOAD (see asic.cpp g_dma_psg_restore).
 void asic_set_dma_psg_restore(int on);
+// asic.dma_cpu_free (config, test): see asic.cpp g_dma_cpu_free.
+void asic_set_dma_cpu_free(int on);
+void asic_set_dma_mem(const Device* mem);  // local test aid (dma_cpu_free)
+// asic.raster_vector_bug (config, test): see asic.cpp g_raster_vector_bug.
+void asic_set_raster_vector_bug(int mode);
+void asic_set_vector_bug_rate(int n);
 /* The SNA v3 "CPC+" chunk `p` (ASIC_PLUS_CHUNK_SIZE bytes): build (RMR2 left
  * for the caller) / apply (all but RMR2; leaves the ASIC unlocked). The layout
  * is described at asic_plus_chunk_save in asic.cpp. */
