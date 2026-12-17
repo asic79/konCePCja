@@ -25,26 +25,22 @@ compared with AceDL.
 | A split on the frame's last line starts the next frame | #238, PR #239 |
 | A halted Z80 grants the bus to the DMA | #242, PR #243 |
 | The vertical soft scroll counts its own rows | #244, PR #245 |
-| Test options: DMA without CPU time, vector bug models, VSYNC log | not for upstream as they are |
+| The sound DMA takes no time from the CPU | #246, PR #247 |
+| Test options: vector bug models, VSYNC log | not for upstream as they are |
 
 ## Settings closest to a GX4000
 
     KONCPC_TIER=faithful                       (or tier set faithful over IPC)
-    -O asic.dma_cpu_free=1
 
 - **`faithful` tier.**  The fast tier draws some Plus lines wrongly (below).
-- **`asic.dma_cpu_free=1`.**  On a GX4000 the sound DMA takes no measurable CPU time; by default the emulator takes 1 us a
-  line from the CPU while a channel runs, so code that counts its own time drifts.
 
 ## Known limitations
 
-**1. The sound DMA and the CPU (worked around by an option).**  A GX4000's DMA does not slow the CPU: a timed loop drew
-a straight stripe on every line while the DMA played.  The emulator holds the CPU by default; `asic.dma_cpu_free=1` reads
-the DMA lists straight from RAM with no bus request, and draws the stripe as the GX4000 does (within ~2 us).  With that
-option the CPU and the DMA can both reach the AY in the same moment; a CPU read of the AY (the joypad) that falls between
-the DMA's register select and its write would read the DMA's register.  The option makes the DMA's AY write wait while
-the CPU has an I/O cycle on the PPI.  How the real ASIC keeps the two apart is not known: this is a model, not a
-measurement.
+**1. How the sound DMA and the CPU share the AY.**  A GX4000's DMA does not slow the CPU (a timed loop drew a straight
+stripe on every line while the DMA played), and here it no longer does either (PR #247).  So the CPU and the DMA can both
+reach the AY in the same moment: a CPU read of the AY (the joypad) that fell between the DMA's register select and its
+write would read the DMA's register.  The emulator makes the DMA wait while the CPU has an I/O cycle on the PPI.  How the
+real ASIC keeps the two apart is not known: this is a model, not a measurement.
 
 **2. When a DMA channel's interrupt arrives.**  On a GX4000 a channel's INT comes later in the line than here: about 2 us
 later with one channel's instruction on the line, and about 9 us later again when another channel runs a LOAD first.  So
@@ -52,7 +48,7 @@ its time in the line moves with what the DMA plays.  The emulator gives a fixed,
 interrupt with a short margin can work here and fail on the hardware.  (AceDL's interrupts come late, as the GX4000's.)
 
 **3. Programs run a little faster than on a GX4000, cause not found.**  A starfield that keeps up here falls behind on
-the GX4000 from its first frames (and in AceDL), even with `asic.dma_cpu_free=1`.  Until this is found, treat a frame
+the GX4000 from its first frames (and in AceDL), even with the DMA taking no CPU time.  Until this is found, treat a frame
 budget that only just fits here as not fitting.
 
 **4. The fast tier draws part of a line one character late.**  On some Plus lines, from somewhere after the first
