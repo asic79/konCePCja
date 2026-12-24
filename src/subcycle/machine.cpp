@@ -1617,7 +1617,22 @@ bool Machine::run_frame_fast(VideoRegs& vr, uint32_t target) {
   const uint64_t m_next = deferred ? 4 * relB : (4 * (relB - 1)) + 2;
   fs_advance_chars(fs_visible(relB));  // == chars a per-cycle run reaches
   if (exit_irq < 0) exit_irq = fs_irq() ? 1 : 0;
-  fs_render_below(fs_chars_);  // CPU-ahead cells sit inside VSYNC: no pixels
+  // Paint the cells a per-cycle run has painted by m_next: cell k paints at
+  // rel master 16k + 15, after its char's advance at 16k + 1. The last char
+  // advanced is the CRTC's but often not yet the video's (m_next 16k + 2, 6,
+  // 10 or 14): the resumed per-cycle loop paints it, so here only the beam
+  // takes its edges. Painting it here as well drew it twice and pushed the
+  // rest of its line one character right whenever a batch ended inside the
+  // display (a bail: a serial write, the frame-length guard; a deferred DMA
+  // enable resumes on a character boundary and needs no hold).
+  if (fs_chars_ > fs_cells_ && 16 * fs_chars_ > m_next) {
+    fs_render_below(fs_chars_ - 1);
+    video_batch_hold_cell(&vdev_, fs_vram_, fs_pend_buf_.get() + fs_pend_head_);
+    fs_pend_head_++;
+    fs_cells_ = fs_chars_;
+  } else {
+    fs_render_below(fs_chars_);
+  }
   // Audio: all sound steps a per-cycle run reaches (== the char count), then
   // the final trailing accumulate ONLY if its master (rel 16k+15) has passed
   // — otherwise the resumed per-cycle loop runs it at that exact master.

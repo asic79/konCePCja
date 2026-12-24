@@ -866,6 +866,27 @@ void video_peek(const Device* vid, VideoRegs* out) {
   out->sprite_candidates = v->lc_n;
 }
 
+// Beam movement for one batched char — video_tick's edge rules verbatim
+// (VSYNC wins).
+void batch_cell_edges(video_state* v, const CrtcCharView& view) {
+  if (view.edges & (1u << CRTC_EDGE_VSYNC_RISE)) {
+    v->frames++;
+    v->beam_row = -kVBackPorch;
+  } else if (view.edges & (1u << CRTC_EDGE_HSYNC_RISE)) {
+    v->beam_row++;
+  }
+  if (view.edges & (1u << CRTC_EDGE_HSYNC_FALL)) {
+    v->beam_col = 0;   // retrace → left edge
+    v->disp_char = 0;  // active-char index restarts each line
+    for (unsigned char& k : v->prev_pen) k = 0;  // hscroll carry reset
+    plus_refresh_line(v);  // latch this line's sprites + palette + hscroll
+                           // — catch-up-then-apply keeps this snapshot
+                           // exactly as per-cycle: a write forces the
+                           // pending cells (this hs_fall among them)
+                           // rendered first
+  }
+}
+
 void video_batch_cells(const Device* vid, const uint8_t* ram,
                        const CrtcCharView* views, int count) {
   video_state* v = vself(vid->self);
@@ -895,25 +916,7 @@ void video_batch_cells(const Device* vid, const uint8_t* ram,
   }
   for (int i = 0; i < count; ++i) {
     const CrtcCharView& view = views[i];
-    if (view.edges) {  // rare (≤3 chars per scanline carry an edge)
-      // Beam movement — video_tick's edge rules verbatim (VSYNC wins).
-      if (view.edges & (1u << CRTC_EDGE_VSYNC_RISE)) {
-        v->frames++;
-        v->beam_row = -kVBackPorch;
-      } else if (view.edges & (1u << CRTC_EDGE_HSYNC_RISE)) {
-        v->beam_row++;
-      }
-      if (view.edges & (1u << CRTC_EDGE_HSYNC_FALL)) {
-        v->beam_col = 0;   // retrace → left edge
-        v->disp_char = 0;  // active-char index restarts each line
-        for (unsigned char& k : v->prev_pen) k = 0;  // hscroll carry reset
-        plus_refresh_line(v);  // latch this line's sprites + palette + hscroll
-                               // — catch-up-then-apply keeps this snapshot
-                               // exactly as per-cycle: a write forces the
-                               // pending cells (this hs_fall among them)
-                               // rendered first
-      }
-    }
+    if (view.edges) batch_cell_edges(v, view);  // rare (≤3 chars a line)
 
     if (v->plus_active) {
       plus_take_sprite_write(v);
@@ -975,6 +978,16 @@ void video_batch_cells(const Device* vid, const uint8_t* ram,
   // next drain starts from the next view), so it stands in for the per-view
   // stores elided above.
   v->fetch0 = ram[vid_byte_addr(views[count - 1].ma, views[count - 1].ra, 0)];
+}
+
+void video_batch_hold_cell(const Device* vid, const uint8_t* ram,
+                           const CrtcCharView* view) {
+  video_state* v = vself(vid->self);
+  if (!v->gate_array || !v->fb) return;
+  if (view->edges) batch_cell_edges(v, *view);
+  // The resumed per-cycle path latches byte 0 at phase 13: an exit at phase
+  // 14 has passed it, so the latch must already hold this char's byte.
+  v->fetch0 = ram[vid_byte_addr(view->ma, view->ra, 0)];
 }
 
 void video_batch_set_sync(const Device* vid, int hsync, int vsync) {
