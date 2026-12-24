@@ -17,6 +17,7 @@ compared with AceDL.
 | A sprite's Y is the CRTC frame line, not a monitor row | #258, PR #259 |
 | A Fast batch exit leaves its last cell to the per-cycle tier | #262, PR #264 |
 | Breakpoints keep the Fast tier (one breakpoint made it ~22x slower) | #263, PR #265 |
+| `regs asic` reports the Plus split registers (&6801-&6803) | PR #268 |
 
 Every earlier fix of this fork (PRs #218 to #247) is merged upstream; their reviewed forms are what this fork now carries.
 The test options (vector bug models, VSYNC log) are no longer here.
