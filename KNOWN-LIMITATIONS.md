@@ -8,14 +8,14 @@ known about the Plus fixes and their limits.
 Everything below was measured on a real GX4000 (test cartridges photographed or filmed on a CRT/OSSC), and where useful
 compared with AceDL.
 
-## The commits on top of upstream (synced with upstream master 6726428, 2026-12-24)
+## The commits on top of upstream (synced with upstream master 7e3eb79, 2026-12-26)
 
 | Commit | Upstream |
 |---|---|
 | A CPU write to sprite RAM loses the sprite's pixels on screen | #253, PR #255 |
 | The sound DMA reads RAM, not a ROM paged over its list | #256, PR #257 |
 | A sprite's Y is the CRTC frame line, not a monitor row | #258, PR #259 |
-| A Fast batch exit leaves its last cell to the per-cycle tier | #262, PR #264 |
+| A Fast batch exit leaves its last cell to the per-cycle tier | #262, PR #264: fixed upstream on its own (6dd3a41, d08af07); the fork keeps only #264's test, which passes on upstream's code |
 | Breakpoints keep the Fast tier (one breakpoint made it ~22x slower) | #263, PR #265 |
 | `regs asic` reports the Plus split registers (&6801-&6803) | PR #268 |
 
