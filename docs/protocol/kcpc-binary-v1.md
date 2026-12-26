@@ -1764,16 +1764,24 @@ as `EVT_MEDIA_CHANGED`. A number above 3 is `BAD_PAYLOAD`.
     was there, and no reset happens. So is the tape deck: a file that is no
     tape leaves the tape that was there (`tape_deck_insert()`).
   - **The outgoing disc keeps its writes.** A disc that was written to is
-    written back to its own file when the new one takes its place.
+    written back to its own file when the new one takes its place, or to a
+    file beside it when its own cannot take it (the rules are those of
+    `disk eject`, `docs/ipc-protocol.md`). Inserting the file that is in the
+    drive already gives the disc with its writes.
   - There is no write-protect flag. The FDC has no switch for it: a medium
     is write-protected when it has no image the FDC can write to (a flux
     dump without an overlay), and `MEDIA_INFO` says so. A flag the core
     could not honour would be a lie, so the bit is reserved (beads-uxle).
 - **`MEDIA_EJECT` (`0x0801`)** — Request: `u8 slot`, 3 reserved bytes.
-  Reply: `u64 generation`. A drive with unsaved changes is written back to
-  its file first (the path the File menu's eject takes) and never raises a
-  dialog. Ejecting an empty drive or deck succeeds, and is announced like
-  any other eject. The cartridge cannot be ejected (`BAD_PAYLOAD`): a 6128+
+  Reply: `u64 generation`, `u8 flags`, 3 reserved bytes, `str saved_as`.
+  A drive with unsaved changes is written back to its file first (the path
+  the File menu's eject takes) and never raises a dialog. When another file
+  took the disc, because its own could not, `saved_as` is that file's
+  absolute path; otherwise it is empty. `flags` bit 0: no file took it, so
+  its changes are kept in memory and tried again (the rules are those of
+  `disk eject`, `docs/ipc-protocol.md`). An older core ends the reply after
+  `generation`. Ejecting an empty drive or deck succeeds, and is announced
+  like any other eject. The cartridge cannot be ejected (`BAD_PAYLOAD`): a 6128+
   does not run without one, so a cartridge is replaced, with `MEDIA_INSERT`.
 - **`MEDIA_INFO` (`0x0802`)** — anyone. Request: `u8 slot`, 3 reserved
   bytes. Reply: `u8 slot`, `u8 present`, `u8 flags`, `u8` reserved,
@@ -1875,9 +1883,9 @@ return.
   | `model`, `ram_size`, `m4board` | 2, staged |
 
   A staged `model` shows as `pending` in `CONFIG_GET` until it is applied.
-  `ram_size` and `m4board` are settings the next rebuild reads, and
-  `CONFIG_GET` shows them as set at once; what the machine has fitted is in
-  `MACHINE_INFO`.
+  `m4board` is a setting the next rebuild reads, and `CONFIG_GET` shows it as
+  set at once. `ram_size` is staged too: `CONFIG_GET` answers with what the
+  machine was built with, and the staged size as the pending value.
 - **`CONFIG_APPLY` (`0x0A02`)** — controller. Empty. Rebuilds the machine
   with the staged settings through the main-thread rebuild request the text
   IPC's `config apply` uses (`koncpc_rebuild_machine()`, under the main

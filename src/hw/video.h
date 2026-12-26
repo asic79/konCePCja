@@ -94,16 +94,16 @@ void video_peek(const Device* vid, VideoRegs* out);
  * render). Classic (non-Plus) path; the ASIC compositor batches in F7. */
 void video_batch_cells(const Device* vid, const uint8_t* ram,
                        const struct CrtcCharView* views, int count);
-/* Tier handover, the char the CRTC has advanced but the per-cycle path has
- * not painted yet (a cell paints at phase 15 of its microsecond; a batch exit
- * lands at phase 2, 6, 10 or 14): the beam moves for its edges, as the
- * per-cycle path saw them at the CRTC's commit, and the byte-0 latch holds its
- * byte; the resumed per-cycle path paints it. */
-void video_batch_hold_cell(const Device* vid, const uint8_t* ram,
-                           const struct CrtcCharView* view);
 /* Tier handover: set the sync-level shadows so the first per-cycle tick
  * after a batch run sees no false edge (mirrors ga_batch_set_sync). */
 void video_batch_set_sync(const Device* vid, int hsync, int vsync);
+/* Move the beam for a pending char's edges now, ahead of its paint, and clear
+ * them from `view` (a write in that char lands after its edges). */
+void video_batch_take_edges(const Device* vid, struct CrtcCharView* view);
+/* Latch a pending char's first byte: the per-cycle device that will paint it
+ * may start after the slot that fetches it. */
+void video_batch_fetch(const Device* vid, const uint8_t* ram,
+                       const struct CrtcCharView* view);
 
 #ifdef __cplusplus
 }

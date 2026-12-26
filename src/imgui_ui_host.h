@@ -22,6 +22,7 @@ class ImGuiUiHost final : public IUiHost {
   bool wants_capture_keyboard() const override;
   bool wants_capture_mouse() const override;
   bool any_keyboard_ui_active() const override;
+  bool debugger_takes_key(const SDL_Event& ev) const override;
   void toast(UiToastLevel level, const std::string& message) override;
   int topbar_height() const override;
   void set_display_scale(float scale) override;
@@ -39,7 +40,6 @@ class ImGuiUiHost final : public IUiHost {
 
   void toggle_command_palette() override;
   void request_file_dialog(FileDialogAction action) override;
-  bool request_reset_confirmation() override;
   void release_video_textures() override;
   void await_background_work() override;
 

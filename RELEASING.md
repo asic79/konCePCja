@@ -46,7 +46,7 @@ updater in. Any other build, local or from the source tarball, has none.
 
 | Workflow | Files on the release |
 |----------|----------------------|
-| `macos.yml` | `konCePCja.dmg` (the app with Sparkle 2 embedded, signed with Developer ID, notarized, stapled), `koncepcja-macos.zip` (the bare binary, no updater), and `konCePCja.dmg.edsig` |
+| `macos.yml` | `konCePCja.dmg` (the app with Sparkle 2 embedded, signed with Developer ID, notarized, stapled), `koncepcja-macos.zip` (the bare binary with the libraries it loads in `lib/`, signed and notarized, no updater), and `konCePCja.dmg.edsig` |
 | `msvc.yml` | `koncepcja-windows-{x64,Win32,ARM64}.zip`, each only after its smoke test passed |
 | `linux-packages.yml` | `koncepcja_X.Y.Z-1_{amd64,arm64}.deb` and `konCePCja-X.Y.Z-{x86_64,aarch64}.AppImage` |
 | `linux.yml` | the source tarball |
@@ -54,8 +54,12 @@ updater in. Any other build, local or from the source tarball, has none.
 `konCePCja.dmg.edsig` is the update signature of the DMG exactly as it ships:
 one line, `sparkle:edSignature="…" length="…" sparkle:minimumSystemVersion="…"`,
 written by Sparkle's `sign_update` after stapling succeeds and checked against
-the public key the app carries. A release whose notarization or stapling
-failed gets no `.edsig`.
+the public key the app carries.
+
+If Apple does not accept the DMG and the zip, or the DMG cannot be stapled,
+the macOS job fails and attaches nothing (`tools/macos_notarize.sh` retries
+dropped connections on its own). Look at the submission with
+`check-notarization.yml` and re-run the failed job.
 
 ### The update feed
 
@@ -76,7 +80,8 @@ re-run the failed jobs, or run `pages.yml` by hand (Actions ▸ "Deploy manual
 & homepage to GitHub Pages" ▸ Run workflow); either rebuilds the feed from
 what is attached.
 
-Before re-running the macOS release job, delete the release's old
+If only the `macos-publish` job failed, re-run that job: it attaches the files
+`macos-build` already signed. Before re-running `macos-build` itself, delete the release's old
 `konCePCja.dmg.edsig` asset. The re-run builds and signs a new DMG, and the
 old signature does not match it. Either way it fails safe: the feed leaves
 out a release whose `.edsig` length does not match the DMG, and Sparkle

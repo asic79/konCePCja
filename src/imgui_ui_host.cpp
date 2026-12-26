@@ -85,6 +85,21 @@ void create_imgui_context(bool viewports) {
   imgui_init_ui();
 }
 
+// The gamepad drives a menu or dialog that is open, and only then: at any
+// other time it is the CPC's joystick, and must not press what the topbar has
+// in focus.
+void gamepad_moves_menus_only() {
+  bool const menu = imgui_state.show_menu || imgui_state.show_options ||
+                    imgui_state.show_about || imgui_state.show_quit_confirm ||
+                    ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
+  ImGuiIO& io = ImGui::GetIO();
+  if (menu) {
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+  } else {
+    io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+  }
+}
+
 }  // namespace
 
 void ImGuiUiHost::process_event(const SDL_Event& ev) {
@@ -108,6 +123,34 @@ bool ImGuiUiHost::wants_capture_mouse() const {
 bool ImGuiUiHost::any_keyboard_ui_active() const {
   if (!ImGui::GetCurrentContext()) return false;
   return imgui_any_keyboard_ui_active();
+}
+
+bool ImGuiUiHost::debugger_takes_key(const SDL_Event& ev) const {
+  if (ev.type != SDL_EVENT_KEY_DOWN || !ImGui::GetCurrentContext()) {
+    return false;
+  }
+  int f_key = 0;
+  switch (ev.key.key) {
+    case SDLK_F5:
+      f_key = 5;
+      break;
+    case SDLK_F7:
+      f_key = 7;
+      break;
+    case SDLK_F11:
+      f_key = 11;
+      break;
+    default:
+      // The digit that opens the byte editor comes a frame before ImGui asks
+      // for text input.
+      return g_devtools_ui.takes_hex_digits() &&
+             ((ev.key.key >= SDLK_0 && ev.key.key <= SDLK_9) ||
+              (ev.key.key >= SDLK_A && ev.key.key <= SDLK_F)) &&
+             (ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0;
+  }
+  return imgui_debugger_takes_key(
+      f_key, (ev.key.mod & SDL_KMOD_SHIFT) != 0,
+      (ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) != 0);
 }
 
 void ImGuiUiHost::toast(UiToastLevel level, const std::string& message) {
@@ -179,7 +222,10 @@ int ImGuiUiHost::topbar_height() const {
 
 void ImGuiUiHost::set_debugger_visible(bool visible) {
   imgui_state.show_devtools = visible;
-  if (!visible) g_devtools_ui.close_all_windows();
+  if (visible)
+    g_devtools_ui.reopen_hidden_windows();
+  else
+    g_devtools_ui.hide_windows();
 }
 
 bool ImGuiUiHost::set_debugger_window_open(const std::string& name, bool open) {
@@ -223,11 +269,6 @@ void ImGuiUiHost::toggle_command_palette() { g_command_palette.toggle(); }
 
 void ImGuiUiHost::request_file_dialog(FileDialogAction action) {
   koncpc_request_file_dialog(static_cast<int>(action));
-}
-
-bool ImGuiUiHost::request_reset_confirmation() {
-  imgui_request_reset_confirmation();
-  return true;
 }
 
 void ImGuiUiHost::release_video_textures() { imgui_invalidate_slot_thumbs(); }
@@ -281,6 +322,7 @@ void ImGuiUiHost::gpu_prepare_frame(SDL_GPUCommandBuffer* cmd) {
   // CPC Screen window pulls the texture via video_get_cpc_texture().
   ImGui_ImplSDLGPU3_NewFrame();
   ImGui_ImplSDL3_NewFrame();
+  gamepad_moves_menus_only();
   ImGui::NewFrame();
   imgui_render_ui();
   ImGui::Render();
@@ -329,6 +371,7 @@ bool ImGuiUiHost::renderer_prepare_frame(SDL_Texture* background,
                                          const SDL_FRect& dst) {
   ImGui_ImplSDLRenderer3_NewFrame();
   ImGui_ImplSDL3_NewFrame();
+  gamepad_moves_menus_only();
   ImGui::NewFrame();
   if (background != nullptr) {
     ImGuiViewport* vp = ImGui::GetMainViewport();

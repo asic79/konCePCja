@@ -1,5 +1,95 @@
 # Changelog
 
+## [6.12.0](https://github.com/ikari-pl/konCePCja/compare/v6.11.0...v6.12.0) (2026-12-25)
+
+
+### Features
+
+* **ipc:** say where an ejected disc's writes went ([6792f0c](https://github.com/ikari-pl/konCePCja/commit/6792f0c07e3698535a8aaa8d6e4cee0ccba565a2))
+
+
+### Bug Fixes
+
+* **core:** bound host RAM by the size it was built with ([c482a90](https://github.com/ikari-pl/konCePCja/commit/c482a9020962e304a6664040c80e427d8cd49ffc))
+* **core:** hold the machine for GUI snapshots and session recordings ([4028408](https://github.com/ikari-pl/konCePCja/commit/4028408f3b3887249d8c747366693fac3b6fe81d))
+* **core:** size a binary load by the RAM the machine has ([4385b85](https://github.com/ikari-pl/konCePCja/commit/4385b850eaadb92c706e5e96168ec18a8f761758))
+* **devtools:** a selected byte takes digits only while its view has focus ([96cb7bd](https://github.com/ikari-pl/konCePCja/commit/96cb7bda520a7df0c1d910f03e5b4402b684b8d9))
+* **devtools:** keep the debugger's keys from the emulator ([a5b1d9b](https://github.com/ikari-pl/konCePCja/commit/a5b1d9bb497dc27b6809600734ad5707d3b31191))
+* **devtools:** leave quoted text alone in the assembler's Format ([5d4f793](https://github.com/ikari-pl/konCePCja/commit/5d4f793bc4a962e8ae50c5bce883a091f24c36b1))
+* **disc:** tell a changed disc file by its contents too, not only its time ([ebbe3f8](https://github.com/ikari-pl/konCePCja/commit/ebbe3f84116d4b110c6bc1e2caae164d2c1066e7))
+* **disc:** treat a disc file that cannot be read as changed ([8494867](https://github.com/ikari-pl/konCePCja/commit/8494867daffc7c872ee3c1bd5d22f7cbb9f91012))
+* **dsk:** check side, track and size counts before parsing tracks ([bef963c](https://github.com/ikari-pl/konCePCja/commit/bef963c9f7c4f561921c927eee6ab596a2784e0a))
+* **flux:** keep the timing of clean tracks when saving a coarser capture ([ab42a69](https://github.com/ikari-pl/konCePCja/commit/ab42a6937bb23899660a72f21bb8277cdde04df1))
+* **ipc:** answer a path the system cannot take with an error ([3d2c5e4](https://github.com/ikari-pl/konCePCja/commit/3d2c5e4d1d733487f5258a649a4157de57e6e611))
+* **ipc:** close connections that speak HTTP ([da7a9c8](https://github.com/ikari-pl/konCePCja/commit/da7a9c83735d786819304ead09aa9dcdcf8616cf))
+* **ipc:** hold the machine for session commands, name the apply step ([5128c91](https://github.com/ikari-pl/konCePCja/commit/5128c91cd11c7e80814a350b8666f48aa6c8e84a))
+* **ipf:** check track numbers and sizes, and scan sectors across the index ([f477a71](https://github.com/ikari-pl/konCePCja/commit/f477a714266572ee25cccbaa70b33dcf04740531))
+* **keyboard:** guard the keyboard manager's state with a mutex ([f4fbbe2](https://github.com/ikari-pl/konCePCja/commit/f4fbbe2c2a81061e4f346e277765a803beceae04))
+* **keyboard:** keep SHIFT and CONTROL down for as long as they are held ([7b73e2a](https://github.com/ikari-pl/konCePCja/commit/7b73e2a131cd5e149e99468a3f5b8b11cbd621a4))
+* **keyboard:** release the CPC key that a host key pressed ([690fcc9](https://github.com/ikari-pl/konCePCja/commit/690fcc9a46497995023faba0c85a75b0ab28c0da))
+* **keyboard:** send a key bound without Shift with SHIFT held ([8a7b169](https://github.com/ikari-pl/konCePCja/commit/8a7b169a838ee09661b162fa717fb5f3ac97ba99))
+* lost disc writes, stuck keys, crashes and other faults from a full review ([7ae87c1](https://github.com/ikari-pl/konCePCja/commit/7ae87c178bce84affcb912bfff0febe9faa8c2ec))
+* **m4:** |REN and |COPYF read their names in the ROM's order ([32e8d4a](https://github.com/ikari-pl/konCePCja/commit/32e8d4a6edf1c52b3ebf6f277cf6fddaa434d548))
+* **m4:** a CPC socket whose peer left reports an error ([1a23ddb](https://github.com/ikari-pl/konCePCja/commit/1a23ddb6440f826ad37b7e32941f6628019117b3))
+* **m4:** an upload is stored whole or refused ([8daa09d](https://github.com/ikari-pl/konCePCja/commit/8daa09dbc3147e1bc432f3a44a9f4abce20e3f85))
+* **m4:** answer the ROM's 2048-byte reads in full ([1f1b9c4](https://github.com/ikari-pl/konCePCja/commit/1f1b9c410b967d27ee5efc5514791fe5e100d4bd))
+* **m4:** check who asks when a browser leaves out Sec-Fetch-Site ([8196c1e](https://github.com/ikari-pl/konCePCja/commit/8196c1ee1f27905ceb0630cfd27d6bd42c2a0a5c))
+* **m4:** let PowerShell in, and uploads only from our own page ([bd7535e](https://github.com/ikari-pl/konCePCja/commit/bd7535ef6bf943cb03c4e6352f7a8b40ad064ac7))
+* **m4:** refuse a C_CONFIG offset outside the config buffer ([64caaa3](https://github.com/ikari-pl/konCePCja/commit/64caaa3df919eed48c689e1c2fbf56431015b3bf))
+* **m4:** the web server refuses other web sites' requests ([8fcd183](https://github.com/ikari-pl/konCePCja/commit/8fcd1834af8b982e6c04bc35103517cdea5f2016))
+* **macos:** ship a zip that starts, and nothing Apple has not accepted ([ada496e](https://github.com/ikari-pl/konCePCja/commit/ada496e3742f7782d04135564600ee8b2a5d0efe))
+* **media:** keep disk save a copy, and write Save As beside the machine ([c078fae](https://github.com/ikari-pl/konCePCja/commit/c078faeff57c420f1bea8fd61a3e5b57b0ecf00e))
+* **media:** leave a dump alone when its kept disc cannot replace it ([833002a](https://github.com/ikari-pl/konCePCja/commit/833002a79ab88520258356d89edb7b5d179bfdab))
+* **media:** never lose what was written to a disc ([fa6b222](https://github.com/ikari-pl/konCePCja/commit/fa6b22280844892ae4fb59d443c7990d5d2a3838))
+* **media:** read zip entry names that are not UTF-8 as code page 437 ([2844fa5](https://github.com/ikari-pl/konCePCja/commit/2844fa536ce47942c1443e44e2955ae20fea42e2))
+* **media:** rename a drive's slot on the main thread ([1275a68](https://github.com/ikari-pl/konCePCja/commit/1275a6881c87f495fa332c1821c7228ba8ee9898))
+* **media:** save kept discs at exit after a failed rebuild ([a4e7424](https://github.com/ikari-pl/konCePCja/commit/a4e74248e2011e2fda7f67b066c7326b596d9f04))
+* **palette:** keep the keyboard in the search box and open over the window ([e6759c2](https://github.com/ikari-pl/konCePCja/commit/e6759c260941dc75c481072afcfd15d72e9701e5))
+* **palette:** run menu actions instead of pressing a CPC key ([3487784](https://github.com/ikari-pl/konCePCja/commit/3487784066afb5c24acb1b51a3146c7e4beee222))
+* **tape:** put the loaded tape in the deck of every new machine ([08c33ce](https://github.com/ikari-pl/konCePCja/commit/08c33ce10db8211a9ceea4a86cdc6442c9b7c560))
+* **telnet:** refuse binary handshakes ([f79dd01](https://github.com/ikari-pl/konCePCja/commit/f79dd0136307d6decad2bd5bd1acaa43d4dcde45))
+* **telnet:** survive reset connections and refuse HTTP ([50907fe](https://github.com/ikari-pl/konCePCja/commit/50907fe30d00831cb8bec1a7293cc75c8f982a9a))
+* **ui:** hold the machine still for Save As ([ff3293f](https://github.com/ikari-pl/konCePCja/commit/ff3293f1398ffb098f3a8c2c428c698313fd491d))
+* **windows:** make UTF-8 the process code page ([e277516](https://github.com/ikari-pl/konCePCja/commit/e277516e83e6f591d8f00bfacf0e3290b4eb4451))
+* **windows:** read a config saved in the old code page as UTF-8 ([70df0eb](https://github.com/ikari-pl/konCePCja/commit/70df0eb88a01337cc2814d6f3728432d1bb43198))
+
+## [6.11.0](https://github.com/ikari-pl/konCePCja/compare/v6.10.0...v6.11.0) (2026-12-24)
+
+
+### Features
+
+* auto-update (Sparkle on macOS, update notice on Windows and Linux) ([6726428](https://github.com/ikari-pl/konCePCja/commit/67264283dcdfe51aee1368d0dc25c604d1fef236))
+* **update:** [updates] config and release-build flag ([1eda004](https://github.com/ikari-pl/konCePCja/commit/1eda0042d8f69e1e04779d9f94d0bfa367cee88e))
+* **update:** checker thread with injectable fetch ([808f29b](https://github.com/ikari-pl/konCePCja/commit/808f29b3091c867782caf83d12de3131b19789c1))
+* **update:** pure version, appcast and gate logic ([d73d5c2](https://github.com/ikari-pl/konCePCja/commit/d73d5c2dd9dda00cdfba0d5dd0bad61f310fdd1c))
+* **update:** Sparkle 2 on macOS ([cdcae15](https://github.com/ikari-pl/konCePCja/commit/cdcae15fca531153b6e0bb2d856640f85435d4e2))
+* **update:** topbar notice, consent prompt, Settings and palette ([7342884](https://github.com/ikari-pl/konCePCja/commit/73428844964b0fc3bd6620822de554f9aec7c5de))
+* **update:** updater seam, startup wiring and IPC ([c770057](https://github.com/ikari-pl/konCePCja/commit/c770057498c6949a65437d08d7e5be8665e45bde))
+
+
+### Bug Fixes
+
+* **build:** macOS deps review follow-ups ([31a767e](https://github.com/ikari-pl/konCePCja/commit/31a767e014b9f50321340ec6b6fbfc940d62f687))
+* **ci:** Windows migration paths use '/'; no curl flag without curl ([3d48945](https://github.com/ikari-pl/konCePCja/commit/3d48945c1749b191dce67f9d8e6a34c1fa43ec46))
+* **macos:** clang-tidy findings in the bundle path helpers ([633c380](https://github.com/ikari-pl/konCePCja/commit/633c380df3add0f024c2076594de037a81f82c99))
+* **macos:** keep save states and screenshots out of the app bundle ([d1baf13](https://github.com/ikari-pl/konCePCja/commit/d1baf136d0f00e9f2a3fa718ec37a9da48026f9d))
+* **macos:** no per-frame probe; safer user-file moves ([a6575c6](https://github.com/ikari-pl/konCePCja/commit/a6575c6e0be46713b10dd3729d059eebb3edc231))
+* **update:** early curl init; absolute -O paths ([85606b7](https://github.com/ikari-pl/konCePCja/commit/85606b72c86f358db86b95584322251eeaf7480f))
+* **update:** harden appcast scanner ([9b04ba5](https://github.com/ikari-pl/konCePCja/commit/9b04ba5d8e62cdaea01b628981f25441de4eba4f))
+* **update:** harden safe_link against paths that leave the prefix ([108a637](https://github.com/ikari-pl/konCePCja/commit/108a6379b85e26ae6b0f9b58f44789d568752908))
+* **update:** keep offers through failed checks and skip older versions ([32f92b0](https://github.com/ikari-pl/konCePCja/commit/32f92b08d7baf82346874eb1cfe538ecd8c2d833))
+* **update:** keep the check gap across midnight; unhang the abort test ([5b0abb8](https://github.com/ikari-pl/konCePCja/commit/5b0abb81a19d7955536b79eace577941df8b8b17))
+* **update:** keep the deb recipe whole; cache the update view per generation ([0530c2e](https://github.com/ikari-pl/konCePCja/commit/0530c2e8beb401ce59c8829f1212e0947510d5f3))
+* **update:** let the config path helpers move their result ([303c925](https://github.com/ikari-pl/konCePCja/commit/303c92575450e5d14cd964e786030e4956d1407c))
+* **update:** narrow the update-quit answer; harden fetch and checks ([4cbd69f](https://github.com/ikari-pl/konCePCja/commit/4cbd69f5450074ddd7bcc712759941c8496816fd))
+* **update:** review follow-ups ([c04eafc](https://github.com/ikari-pl/konCePCja/commit/c04eafc7aada76a5d4fd1a2e1ae42501d46355e2))
+* **update:** review round 1 ([f3f71a9](https://github.com/ikari-pl/konCePCja/commit/f3f71a97e6fcde6b188ac0a1231de09c86a9f9b0))
+* **update:** saturate the launch count ([2f6382f](https://github.com/ikari-pl/konCePCja/commit/2f6382f044755d536569684ee2d30ef7dff8ab92))
+* **update:** save a config read from the app bundle to the profile ([3d5ae19](https://github.com/ikari-pl/konCePCja/commit/3d5ae1931baa3ee009b24c68ccc35fe16f43b9bd))
+* **update:** small Sparkle and fetch follow-ups ([8ae1309](https://github.com/ikari-pl/konCePCja/commit/8ae13099878f58e4bd8860b475c0fc09a4e147f7))
+* **update:** throttle failed checks and bound WinHTTP fetches ([85e0dc4](https://github.com/ikari-pl/konCePCja/commit/85e0dc47762af5f0c683d17a29dbce6451b8d279))
+* **update:** unhang the abort test for good; keep update settings through Settings Cancel ([fc42d75](https://github.com/ikari-pl/konCePCja/commit/fc42d750859ff36ecf27cbb6b389372eaaea7152))
+
 ## [6.10.0](https://github.com/ikari-pl/konCePCja/compare/v6.9.1...v6.10.0) (2026-12-21)
 
 
