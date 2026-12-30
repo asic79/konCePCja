@@ -1,12 +1,13 @@
 # This fork, and what it still gets wrong
 
 This is [ikari-pl/konCePCja](https://github.com/ikari-pl/konCePCja) with the Amstrad Plus / GX4000 fixes that are waiting for
-review upstream, one commit each.  It is **temporary**: as upstream merges each pull request, its commit is dropped here,
+review upstream, a few commits each.  It is **temporary**: as upstream merges each pull request, it is no longer a difference here,
 and once all are in, this fork goes back to plain upstream.  Report emulator bugs upstream; this file lists only what is
 known about the Plus fixes and their limits.
 
-Everything below was measured on a real GX4000 (test cartridges photographed or filmed on a CRT/OSSC), and where useful
-compared with AceDL.
+Most of what follows was measured on a real GX4000 (test cartridges photographed or filmed on a CRT/OSSC), and where useful
+compared with AceDL.  What is not measured says so: how the DMA and the CPU share the AY (1) is a model, and when the soft
+scroll is taken (5) has not been checked on the hardware.
 
 ## The commits on top of upstream (synced with upstream master b73b1ff, 6.15.0, 2026-12-30)
 
