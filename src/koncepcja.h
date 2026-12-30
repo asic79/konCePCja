@@ -467,24 +467,6 @@ struct t_PSG {
   } RegisterAY;
 };
 
-// Audio oscilloscope capture — per-channel levels sampled by the PSG mixer
-struct PsgScopeCapture {
-  static constexpr int SIZE = 512;
-  struct Sample {
-    int16_t chan_a, chan_b, chan_c;
-    int8_t envelope;  // 0-31
-  };
-  Sample buf[SIZE] = {};
-  int head = 0;
-
-  void push(int a, int b, int c, int env) {
-    buf[head] = {static_cast<int16_t>(a), static_cast<int16_t>(b),
-                 static_cast<int16_t>(c), static_cast<int8_t>(env)};
-    head = (head + 1) % SIZE;
-  }
-};
-extern PsgScopeCapture g_psg_scope;
-
 using t_MemBankConfig = std::array<std::array<byte*, 4>, 8>;
 
 // Frame-ready notification from the Z80 emulation thread to the render (main)
@@ -1169,12 +1151,6 @@ std::string koncpc_config_save_target(const std::string& path);
 // one is in the app bundle (its directory is created). Empty without a
 // config.
 std::string koncpc_config_sidecar_file();
-// On macOS, run from an app bundle: moves the user's files that 6.10.0 left
-// inside it (save states, screenshots, the printer file, imgui.ini, layouts/)
-// out to where this build reads them (config_location.h,
-// bundle_user_file_moves()). Copies, then deletes; never replaces a file;
-// logs each move. A no-op anywhere else and on every later launch.
-void koncpc_move_user_files_out_of_bundle();
 // SDL_GetPrefPath("konCePCja", "konCePCja") (created; ends in '/'), the
 // fallback for user exports; empty when SDL has none or is not linked.
 std::string koncpc_pref_dir();

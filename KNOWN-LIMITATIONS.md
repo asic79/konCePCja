@@ -8,19 +8,18 @@ known about the Plus fixes and their limits.
 Everything below was measured on a real GX4000 (test cartridges photographed or filmed on a CRT/OSSC), and where useful
 compared with AceDL.
 
-## The commits on top of upstream (synced with upstream master 2974cc6, 6.14.0, 2026-12-27)
+## The commits on top of upstream (synced with upstream master b73b1ff, 6.15.0, 2026-12-30)
 
 | Commit | Upstream |
 |---|---|
 | A CPU write to sprite RAM loses the sprite's pixels on screen | #253, PR #255 |
-| The sound DMA reads RAM, not a ROM paged over its list | #256, PR #257 |
-| A sprite's Y is the CRTC frame line, not a monitor row | #258, PR #259 |
-| A Fast batch exit leaves its last cell to the per-cycle tier | #262, PR #264: fixed upstream on its own (6dd3a41, d08af07); the fork keeps only #264's test, which passes on upstream's code |
 | Breakpoints keep the Fast tier (one breakpoint made it ~22x slower) | #263, PR #265 |
 | `regs asic` reports the Plus split registers (&6801-&6803) | PR #268 |
-| Channel B is mixed at 45 % of A and C, as the boards' 10K and 22K resistors do (not Plus only; from the service manuals and by ear, not measured) | PR #283 |
 
-Every earlier fix of this fork (PRs #218 to #247) is merged upstream; their reviewed forms are what this fork now carries.
+Each is its pull request's branch as of 2026-12-29.  Merged upstream since the last sync, and so no longer a difference:
+#257 (the sound DMA reads RAM), #259 (a sprite's Y is the CRTC frame line), #264 (the test for a batch's last cell), #283 (channel B at 45 %).
+
+Every earlier fix of this fork (PRs #218 to #247, and the four above) is merged upstream; their reviewed forms are what this fork now carries.
 The test options (vector bug models, VSYNC log) are no longer here.
 
 ## Known limitations

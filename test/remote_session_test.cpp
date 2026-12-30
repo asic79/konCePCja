@@ -144,8 +144,7 @@ class RemoteSessionTest : public ::testing::Test {
       // instruction): the stop is posted while the reply is made, so it
       // follows the reply on the wire.
       c.run = [this](const kcpc::Cause& cause, kcpc::Stamp& stamp) {
-        run_.runs.fetch_add(1);
-        run_.last_cause = cause;
+        run_.note_run(cause);
         kcpc::Event e;
         e.opcode = Opcode::kEvtStopped;
         e.frame = 60;
@@ -264,7 +263,7 @@ TEST_F(RemoteSessionTest, PauseAndRunReachTheCoreAsThisClient) {
   std::uint32_t const me = session_.status().client_id;
   ASSERT_TRUE(session_.call(remote::Command::kPause, kWaitMs).ok());
   EXPECT_EQ(run_.pauses.load(), 1);
-  EXPECT_EQ(run_.last_cause.client, me);
+  EXPECT_EQ(run_.last().cause.client, me);
   EXPECT_TRUE(session_.status().paused);
   ASSERT_TRUE(session_.call(remote::Command::kTogglePause, kWaitMs).ok());
   EXPECT_EQ(run_.runs.load(), 1);
@@ -292,6 +291,31 @@ TEST_F(RemoteSessionTest, AnotherControllerMakesItAnObserverUntilItTakes) {
   ASSERT_TRUE(session_.call(remote::Command::kTakeControl, kWaitMs).ok());
   ASSERT_TRUE(soon([&] { return session_.status().is_controller(); }));
   EXPECT_TRUE(soon([&] { return !other.is_controller(); }));
+}
+
+TEST_F(RemoteSessionTest, CommandAndPictureFailuresClearIndependently) {
+  with_ring_ = false;
+  start_session(nullptr, 50);
+  const auto missing = session_.status().why;
+  ASSERT_FALSE(missing.empty());
+  run_.refuse = Status::kBusy;
+  ASSERT_FALSE(session_.call(remote::Command::kPause, kWaitMs).ok());
+  const auto refused = session_.status().command_error;
+  ASSERT_FALSE(refused.empty());
+  EXPECT_EQ(missing, session_.status().why);
+  run_.refuse = Status::kOk;
+  ASSERT_TRUE(session_.call(remote::Command::kPause, kWaitMs).ok());
+  EXPECT_TRUE(session_.status().command_error.empty());
+  EXPECT_EQ(missing, session_.status().why);
+
+  run_.refuse = Status::kBusy;
+  ASSERT_FALSE(session_.call(remote::Command::kPause, kWaitMs).ok());
+  with_ring_ = true;
+  ASSERT_TRUE(soon([&] { return session_.status().ring; }));
+  EXPECT_TRUE(session_.status().why.empty());
+  EXPECT_EQ(refused, session_.status().command_error);
+  server_.stop();
+  ASSERT_TRUE(soon([&] { return session_.status().command_error.empty(); }));
 }
 
 TEST_F(RemoteSessionTest, ACoreWithoutARingStillConnects) {
@@ -349,6 +373,41 @@ TEST_F(RemoteSessionTest, ACoreThatGoesAwayIsDisconnectedAndFoundAgain) {
   // Nothing was dropped while it was away, so nothing is owed: no
   // KEYS_RELEASE that would let go of keys other sources hold.
   EXPECT_EQ(input_.count(&kcpc_fake::FakeInput::release_alls), 0);
+}
+
+TEST_F(RemoteSessionTest, AReplacementCoreStartsWithoutTheOldPicture) {
+  start_session(nullptr, 50);
+  publish(7);
+  ASSERT_TRUE(soon([&] { return sink_.count() != 0; }));
+  const int port = server_.port();
+  server_.stop();
+  with_ring_ = false;
+  run_.paused = true;
+  if (!start_server(port, 1) || server_.port() != port)
+    GTEST_SKIP() << "port " << port << " was taken by someone else";
+  ASSERT_TRUE(soon([&] {
+    const auto s = session_.status();
+    return s.link == remote::Link::kConnected && s.core_pid == pid_;
+  }));
+  EXPECT_TRUE(session_.status().paused);
+  EXPECT_EQ(0u, session_.status().seq);
+  std::vector<std::uint8_t> rgb;
+  std::uint64_t seq = 0;
+  bool paused = false;
+  EXPECT_FALSE(session_.copy_shown(rgb, seq, paused));
+  {
+    std::scoped_lock const lock(sink_.mutex);
+    EXPECT_EQ(sink_.last, std::vector<std::uint8_t>(kStride * kHeight));
+  }
+  // The replacement starts its own sequence at one too.
+  ASSERT_TRUE(writer_.init(region_.data(), region_.size(), kWidth, kHeight,
+                           kStride, 100));
+  publish(8);
+  with_ring_ = true;
+  ASSERT_TRUE(soon([&] {
+    return session_.copy_shown(rgb, seq, paused) && rgb == frame_pixels(8);
+  }));
+  EXPECT_EQ(1u, seq);
 }
 
 TEST_F(RemoteSessionTest, AStopThatOvertakesTheRunReplyWins) {
@@ -1152,7 +1211,11 @@ TEST_F(RemoteSessionTest, ThePumpLooksWhileNoFrameComes) {
 TEST_F(RemoteSessionTest, ARingThatNoLongerReadsIsOpenedAgain) {
   start_session(nullptr, /*ring_retry_ms=*/100);
   publish(1);
-  ASSERT_TRUE(soon([&] { return sink_.count() == 1; }));
+  // Opening the ring and the frame event can both present frame 1.
+  ASSERT_TRUE(soon([&] {
+    std::scoped_lock const lock(sink_.mutex);
+    return sink_.last == frame_pixels(1);
+  }));
   ASSERT_TRUE(session_.status().ring);
   auto* header = static_cast<kcpc::FbRingHeader*>(region_.data());
   std::uint32_t const magic = header->magic.load();
@@ -1324,19 +1387,31 @@ class ScriptedCore {
   }
   int connections() const { return connections_.load(); }
 
+  std::atomic<bool> changed{false};
+  std::atomic<bool> paused{false};
+  std::function<void()> on_busy;
+  std::atomic<bool> overrun_on_read{false};
+  std::atomic<Opcode> toggle{Opcode::kHello};
+  std::atomic<int> keys{0};
+  std::atomic<bool> stale_key{false};
+  std::atomic<bool> refuse_state_once{false};
+
   // Pushes EVT_FRAME for `frame` to the connection, if there is one.
   void frame(std::uint64_t frame) {
     kcpc::Event e;
     e.opcode = Opcode::kEvtFrame;
     e.frame = frame;
+    send_event(e);
+  }
+
+  void send_event(const kcpc::Event& e) {
     std::scoped_lock const lock(mutex_);
     if (peer_ == net::kInvalidSocket || silent.load()) return;
-    kcpc_test::send_all(
-        peer_,
-        kcpc::encode_frame(kcpc::Kind::kEvent,
-                           static_cast<std::uint16_t>(Opcode::kEvtFrame),
-                           ++event_seq_, kcpc::encode_event(e)),
-        1000);
+    kcpc_test::send_all(peer_,
+                        kcpc::encode_frame(kcpc::Kind::kEvent,
+                                           static_cast<std::uint16_t>(e.opcode),
+                                           ++event_seq_, kcpc::encode_event(e)),
+                        1000);
   }
 
  private:
@@ -1359,6 +1434,7 @@ class ScriptedCore {
   }
 
   void serve() {
+    bool state_current = false;
     while (!stop_ && !drop_connection.exchange(false)) {
       if (!net::wait_readable(peer_, 50)) continue;
       kcpc::FrameHeader header;
@@ -1390,8 +1466,37 @@ class ScriptedCore {
         kcpc::write_subscription(w, asked);
       } else if (op == Opcode::kRunState) {
         kcpc::RunState state;
-        state.controller = kClientId;
-        kcpc::write_run_state(w, state);
+        state.stamp.paused = changed || paused;
+        if (overrun_on_read.exchange(false)) {
+          kcpc::Event event;
+          event.opcode = Opcode::kEvtOverrun;
+          event.dropped = 1;
+          send_event(event);
+          paused = true;  // This reply predates the missed stop.
+        }
+        state.controller = changed ? 17 : kClientId;
+        if (refuse_state_once.exchange(false)) {
+          w = kcpc::Writer{};
+          kcpc::write_status(w, Status::kBusy);
+          w.str("retry");
+          if (on_busy) on_busy();
+        } else {
+          kcpc::write_run_state(w, state);
+          state_current = state.stamp.paused;
+        }
+      } else if (op == Opcode::kKey) {
+        if (!state_current) stale_key = true;
+        if (++keys == 1) {
+          // A second loss between two KEYs from the same input batch.
+          state_current = false;
+          kcpc::Event event;
+          event.opcode = Opcode::kEvtOverrun;
+          event.dropped = 1;
+          send_event(event);
+        }
+      } else if (op == Opcode::kRun || op == Opcode::kPause) {
+        toggle = op;
+        kcpc::write_stamp(w, {0, op == Opcode::kPause});
       } else if (op == Opcode::kFbInfo) {
         kcpc::write_fb_info(w, kcpc::FbInfo{});
       }
@@ -1452,6 +1557,50 @@ remote::Options scripted_options(int port) {
 }
 
 }  // namespace
+
+TEST(RemoteSessionPacing, OverrunRecoversMissedStopAndControlWithoutARing) {
+  ScriptedCore core;
+  ASSERT_NE(0, core.port());
+  remote::Session session;
+  session.start(scripted_options(core.port()));
+  ASSERT_TRUE(session.wait_link(remote::Link::kConnected, kWaitMs));
+  ASSERT_TRUE(session.status().is_controller());
+  ASSERT_FALSE(session.status().paused);
+  core.changed = true;
+  core.refuse_state_once = true;
+  kcpc::Event event;
+  event.opcode = Opcode::kEvtOverrun;
+  event.dropped = 2;
+  core.send_event(event);
+  ASSERT_TRUE(soon([&] {
+    auto const s = session.status();
+    return s.paused && s.controller == 17 && !s.is_controller();
+  }));
+  EXPECT_EQ(1, core.connections());
+}
+
+TEST(RemoteSessionPacing, ToggleWaitsForBusyAndSupersededStateReplies) {
+  ScriptedCore core;
+  ASSERT_NE(0, core.port());
+  remote::Session session;
+  core.on_busy = [&] {
+    core.overrun_on_read = true;
+    session.post_input({key_op(8, 5, true), key_op(8, 5, false)});
+    session.post(remote::Command::kTogglePause);
+  };
+  session.start(scripted_options(core.port()));
+  ASSERT_TRUE(session.wait_link(remote::Link::kConnected, kWaitMs));
+  core.refuse_state_once = true;
+  kcpc::Event event;
+  event.opcode = Opcode::kEvtOverrun;
+  event.dropped = 1;
+  core.send_event(event);
+  ASSERT_TRUE(soon([&] { return core.toggle != Opcode::kHello; }));
+  EXPECT_EQ(Opcode::kRun, core.toggle.load());
+  ASSERT_TRUE(soon([&] { return session.status().input_sent == 2; }));
+  EXPECT_EQ(2, core.keys.load());
+  EXPECT_FALSE(core.stale_key);
+}
 
 // The session acts on the pacing (decision D-B): frames faster than a paced
 // core's make it SUBSCRIBE every second frame; paced frames again bring it

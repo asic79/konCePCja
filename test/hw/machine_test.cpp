@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "hw/crtc.h"
 #include "hw/fdc.h"
 #include "hw/gate_array.h"
 #include "hw/memory.h"
@@ -467,6 +468,41 @@ TEST(SubcycleMachine, EachPsgChannelReachesItsSideOfTheStereoPair) {
   EXPECT_NEAR(b.left, b.right, 1);
 }
 
+// Bank zero serves DD at &3FFD, then selects block 2. Only that block
+// holds the ED at &3FFE that makes &3FFF another opcode fetch.
+TEST(SubcycleMachine, FastBreakpointFollowsXprBlockSwitchDuringPrefixes) {
+  using Tier = subcycle::Machine::RunTier;
+  std::vector<uint8_t> cart(96 * 0x4000);
+  cart[0x200] = 0xC3;  // NOPs, then JP &3FFD
+  cart[0x201] = 0xFD;
+  cart[0x202] = 0x3F;
+  cart[0x3FFD] = 0xDD;
+  cart[64 * 0x4000 + 0x3FFE] = 0xED;
+  cart[32 * 0x4000 + 0x3FFF] = 0x44;
+  uint64_t stopped = 0;
+  for (const auto tier : {Tier::Wake, Tier::Fast}) {
+    SCOPED_TRACE(static_cast<int>(tier));
+    subcycle::Machine machine;
+    ASSERT_TRUE(machine.build(cart.data(), 0x8000));
+    machine.attach_cartridge(cart.data(), cart.size());
+    machine.set_asic(true);
+    // Give both tiers a full frame before the first VSYNC.
+    const uint8_t regs[] = {63, 40, 46, 0x8E, 38, 0, 25, 30, 0, 7};
+    for (uint8_t i = 0; i < 10; ++i) crtc_poke_reg(machine.crtc(), i, regs[i]);
+    machine.set_run_tier(tier);
+    ASSERT_EQ(machine.effective_run_tier(), tier);
+    ASSERT_EQ(probe_add_exec(machine.probe(), 0x3FFF), 0);
+    machine.run_frame();
+    ProbeHit hit{};
+    ASSERT_TRUE(machine.probe_hit(&hit));
+    EXPECT_EQ(hit.addr, 0x3FFF);
+    if (tier == Tier::Wake)
+      stopped = machine.master_cycle();
+    else
+      EXPECT_EQ(machine.master_cycle(), stopped);
+  }
+}
+
 // Breakpoints keep the Fast tier: its batch hands over before an instruction
 // whose opcode fetches hit an exec breakpoint, and the per-cycle remainder
 // latches the hit. Fast and Wake twins must stop at the same master cycle with
@@ -512,7 +548,9 @@ TEST(SubcycleMachine, FastStopsAtBreakpointsWhereWakeDoes) {
       0xED, 0x44,              // 800A NEG           (M1 at 800A, 800B)
       0x06, 0x40,              // 800C LD B,#40
       0x10, 0xFE,              // 800E DJNZ $
-      0x18, 0xEE,              // 8010 JR #8000
+      0xDD, 0xFD, 0xDD, 0xFD,  // 8010 redundant prefixes
+      0xDD, 0xFD, 0xED, 0x44,  // 8014 NEG (M1 at 8017)
+      0x18, 0xE6,              // 8018 JR #8000
   };
   // As PlusCartBoot.FastTierMatchesWakeOnMidFrameModeSplits: the side that
   // would begin first gets NOPs before the program.
@@ -531,7 +569,7 @@ TEST(SubcycleMachine, FastStopsAtBreakpointsWhereWakeDoes) {
     Z80Regs r = s->m.regs();
     r.pc = entry;
     s->m.set_regs(r);
-    for (uint16_t a : {0x8005, 0x8007, 0x8009, 0x800B, 0x0038})
+    for (uint16_t a : {0x8005, 0x8007, 0x8009, 0x800B, 0x8017, 0x0038})
       ASSERT_EQ(probe_add_exec(s->m.probe(), a), 0);
   }
 
@@ -556,7 +594,7 @@ TEST(SubcycleMachine, FastStopsAtBreakpointsWhereWakeDoes) {
   const std::vector<Stop> b = stops(&wake, 40);
   ASSERT_EQ(a.size(), 40u);
   ASSERT_EQ(b.size(), 40u);
-  bool seen[4] = {};
+  bool seen[5] = {};
   for (size_t i = 0; i < a.size(); ++i) {
     EXPECT_EQ(a[i].addr, b[i].addr) << "stop " << i;
     EXPECT_EQ(a[i].master, b[i].master) << "stop " << i;
@@ -576,6 +614,7 @@ TEST(SubcycleMachine, FastStopsAtBreakpointsWhereWakeDoes) {
     if (a[i].addr == 0x8007) seen[1] = true;
     if (a[i].addr == 0x800B) seen[2] = true;
     if (a[i].addr == 0x0038) seen[3] = true;
+    if (a[i].addr == 0x8017) seen[4] = true;
   }
-  EXPECT_TRUE(seen[0] && seen[1] && seen[2] && seen[3]);
+  EXPECT_TRUE(seen[0] && seen[1] && seen[2] && seen[3] && seen[4]);
 }

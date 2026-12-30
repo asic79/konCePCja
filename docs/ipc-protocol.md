@@ -6,6 +6,13 @@ commands separated by `;` — each runs in order and gets its own response.
 
 Connect with `nc`: `echo "ping" | nc -w 1 localhost 6543`
 
+Some replies end with a bracket such as `[PC=8000 SP=BFF8|paused|...]`.
+While the CPC runs, the registers and banking in this bracket describe
+the last completed frame (initially the board at startup). A running reply
+does not wait for another frame. At a settled stop, the bracket reflects
+edits and steps made since the last frame. An event sees the machine at
+the event.
+
 ### Arguments
 
 Words are separated by blanks. A path (or any other word) with a blank or a
@@ -206,7 +213,7 @@ answers only this:
 |---------|-------|
 | `ping`, `version`, `gui`, `quit [code]` | As on a core |
 | `pause`, `run` | Sent to the core as KCPC `PAUSE`/`RUN`. `OK <status>`, or `ERR 409 not-controller`, `ERR 503 not-connected`, `ERR 504 timeout` |
-| `remote` | `OK link=connected\|connecting\|disconnected port= client= controller= role=controller\|observer paused= ring= shown= pump= seq= interval= failures= pid= input_sent= input_dropped= [why=...]`. `shown` counts frames shown, `pump` the frame pump's looks at the ring (each event, and every 100 ms without one): it keeps moving while the core is paused, so a `pump` that stands still means the frontend's frame pump is stuck. Without a ring the session asks FB_INFO again about once a second. `input_sent` counts input requests the core took, `input_dropped` input not sent, and `last_drop=none\|observer\|not-connected\|queue-full\|refused\|timeout\|skipped-text` says why the last was not (`skipped-text`: keys a paste or the virtual keyboard asked for that `TEXT` cannot carry) |
+| `remote` | `OK link=connected\|connecting\|disconnected port= client= controller= role=controller\|observer paused= ring= shown= pump= seq= interval= failures= pid= input_sent= input_dropped= [command_error="..."] [why=...]`. `command_error` reports a refused or failed command until a command succeeds or the link closes. It uses the same quoting as `remote dbg state`. The trailing `why` explains a lost link or missing picture independently. `shown` counts frames shown, `pump` the frame pump's looks at the ring (each event, and every 100 ms without one): it keeps moving while the core is paused, so a `pump` that stands still means the frontend's frame pump is stuck. Without a ring the session asks FB_INFO again about once a second. `input_sent` counts input requests the core took, `input_dropped` input not sent, and `last_drop=none\|observer\|not-connected\|queue-full\|refused\|timeout\|skipped-text` says why the last was not (`skipped-text`: keys a paste or the virtual keyboard asked for that `TEXT` cannot carry) |
 | `remote take` | Takes control by force (KCPC `CONTROL`) |
 | `remote fullscreen [on\|off\|toggle]` | The window to fullscreen, back, or the other way (default); answers `OK fullscreen=0\|1` once the main loop applied it. The last frame is drawn again, connected or not |
 | `remote key <name>` | Presses and releases a host key (SDL key name, e.g. `F1`) in the window, through its own keymap and actions, as if typed. A test window (`KONCPC_TEST_WINDOW`) drops it like any host key |
@@ -953,9 +960,16 @@ File-level and sector-level access to DSK disc images.
 | `disk put <A\|B> <local_path> [cpc_name] [auto\|basic\|binary\|ascii]` | Write local file to disc (auto-generates CPC name if omitted; host files over 1 MiB are refused). The last word picks the file type: `basic` = AMSDOS header type 0 (tokenised program), `binary` = header type 2 (load/exec 0), `ascii` = no header, as `SAVE"x",A` writes it (bare LF becomes CR LF, a leading UTF-8 BOM is dropped, the text ends at the first ^Z and one ^Z is written after it), so `RUN"` tokenises it. Default `auto`: a file that already starts with a plausible AMSDOS header — valid checksum, a real file type, and a length that fits the bytes after the header — is written unchanged (the checksum alone accepts 69 zero bytes, so a zero-prefixed binary is NOT mistaken for a headered one); otherwise the extension decides (the host file's, or the CPC name's when the host one is not `.bas`/`.txt`/`.asc`): `.txt`/`.asc` → ascii; `.bas` → basic if it holds any 0x00 byte (every tokenised program does), ascii if not (a listing); anything else → binary. A lone type word is the type, not a CPC name. Failed live-FDC push rolls the host view back |
 | `disk rm <A\|B> <filename>` | Delete file from disc. Failed live-FDC push rolls the host view back |
 | `disk info <A\|B> <filename>` | `OK type=basic\|binary\|protected load=XXXX exec=XXXX size=N` — AMSDOS header info |
-| `disk status <A\|B>` | `OK present=0\|1 backing=empty\|sector\|flux can_dsk=0\|1 can_scp=0\|1 can_hfe=0\|1` — same save caps the File menu uses |
+| `disk status <A\|B>` | `OK present=0\|1 backing=empty\|sector\|flux\|physical can_dsk=0\|1 can_scp=0\|1 can_hfe=0\|1` — same save caps the File menu uses |
 | `disk save <A\|B> <path> [dsk\|scp\|hfe]` | Write the **live FDC medium** (not a stale host `t_drive`). Default `dsk`. `ERR 409 save-format-unavailable` when caps forbid the format (flux is drive-A-only). `ERR 404 empty-drive` for `dsk` on an empty drive. `ERR 500 <reason>` on a genuine write failure (bad path, disk full, I/O error), and a file already there keeps its contents. Traversal (`..`) rejected. The file is a copy: a disc made with `disk format`, which has no file of its own, does not take this one, so its later writes go where `disk eject` saves them and never into the copy |
 | `disk eject <A\|B>` | Unmount the drive (`dsk_eject`). No GUI confirm. Dirty media follows the File-menu flush-on-eject path: the disc's unsaved writes go back to the file it was loaded from, a flux `.scp` or `.hfe` included. The disc is saved under a free name beside that file instead (`<name>.dsk`, or `<name>-2.dsk`, `-3` ... when that name is taken; flux as `.scp` or `.hfe`) when the file is a `.zip`, is read-only, was replaced by another program since the load, or is a flux dump that cannot be written again without losing a part (`.ipf`, `.raw`, `.a2r`, two-sided dumps), and in the screenshot folder (`sdump_dir`) when nothing can be written there either or the disc never had a file. That new file goes on the Recent list and is named on the screen and in the log. A disc that can be saved nowhere (a full disk) is kept in memory and tried again every ten seconds and at exit; loading its file again puts it back in the drive. Reply: `OK` when there was nothing to save or the disc's own file has it, `OK saved="<path>"` (absolute, escaped as in `cart status`) when another file has it, `OK unsaved=1` when it is kept in memory only |
+
+With [Ultra drive selection](../INSTALL.md#choosing-floppy-drives-a-and-b),
+`backing=physical` means the drive backend is attached. Use the guest 765
+SENSE DRIVE STATUS command to check medium readiness. Image operations
+on a disabled or physical drive return `ERR 409`. They cannot format,
+eject, read or write physical media. All three image export capabilities
+are zero on these drives.
 
 ### Sector Commands
 
@@ -1248,7 +1262,7 @@ working directory.
 
 | Command | Description |
 |---------|-------------|
-| `plotter status` | `OK pen=<n> pen_down=0\|1 x=<x> y=<y> segments=<n>`. `ERR 409 z80-not-idle` when the machine could not be read between two frames (also for `plotter clear`) |
+| `plotter status` | `OK pen=<n> pen_down=0\|1 x=<x> y=<y> segments=<n> page_overflow=0\|1`. The page holds 16,384 segments. The first segment that does not fit sets `page_overflow=1`. The preview and SVG contain only the stored portion. Use `plotter clear` to start a fresh page and reset the flag. `ERR 409 z80-not-idle` when the machine could not be read between two frames (also for `plotter clear`) |
 | `plotter export [path]` | Write the current drawing as SVG (default `plotter_output.svg`). Reply `OK exported to <path>`. Errors: `ERR 403 path-traversal-blocked` (absolute path or `..`); `ERR 500 export-failed cannot-open <reason>` (the file could not be created); `ERR 500 export-failed write-error <reason>` (opened, but a write or the final flush failed, e.g. disk full); `ERR 500 export-failed machine-busy <reason>` (the machine could not be read between two frames; no file is written). The token after `export-failed` is stable; for the first two `<reason>` is the OS's `strerror` text (locale-dependent, for humans) and runs to the end of the line |
 | `plotter clear` | Discard all drawn segments. `OK` |
 | `plotter` (no or unknown subcommand) | `ERR 400 usage: plotter (status\|export [path]\|clear)` |

@@ -52,6 +52,11 @@ void subcycle_bridge_reset();
 
 void subcycle_bridge_stop();
 
+#ifdef KONCPC_ULTRA
+// With the machine held, before a replay or recording can issue any steps.
+void subcycle_bridge_disconnect_ultra();
+#endif
+
 /* Main thread, once a frame: points CPC.driveA/B.file at the file a disc that
  * is still in its drive was saved to, when that is another than it had. The
  * save itself may happen on the frame runner, which must not write a string
@@ -347,9 +352,12 @@ int subcycle_bridge_debug_sync();
 // paused at a hit take effect on the resumed frame.
 void subcycle_bridge_sync_probe();
 
-/* Pull the ASIC Device's debug state into the host asic view (the DevTools
- * ASIC window and the IPC `asic` dumps read it). On-demand — sprites + the
- * 16K register-page snapshot are too heavy for the per-frame sync. */
+// Capture from a stopped machine or at the frame boundary. IPC owns its
+// snapshot so formatting never touches the shared DevTools view.
+struct asic_t;
+void capture_asic_view(const Device* ad, asic_t& view);
+
+// Refresh the DevTools mirror and its 16K register-page snapshot on demand.
 void subcycle_bridge_refresh_asic_view();
 
 /* Machine registers -> the host view struct only (used after stepping). */

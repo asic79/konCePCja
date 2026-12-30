@@ -44,6 +44,7 @@
 #include "psg_output.h"
 
 namespace subcycle {
+struct PsgTrace;
 
 // The native monitor window (48 chars x 16 px, 272 visible lines) and the
 // audio contract. 16 MHz master / 50 Hz frames; PSG sampled at 1 MHz and
@@ -104,9 +105,11 @@ class Machine {
   // The same, in a buffer FORMAT may make longer. It has to stay where it is.
   bool insert_disk(std::vector<uint8_t>& dsk, uint8_t unit = 0);
   bool disk_dirty() const;
-  bool insert_flux(const uint8_t* scp, size_t len);
-  // The image a flux disc in drive A takes its writes in.
-  std::vector<uint8_t>& flux_overlay() { return flux_dsk_; }
+  bool insert_flux(const uint8_t* scp, size_t len, uint8_t unit = 0);
+  // The image a flux disc takes its writes in.
+  std::vector<uint8_t>& flux_overlay(uint8_t unit = 0) {
+    return flux_dsk_[unit & 1];
+  }
   void eject_disk(uint8_t unit = 0);
 
   // The cassette deck (caller-owned CDT; live wiring). The firmware owns the
@@ -171,7 +174,8 @@ class Machine {
   // save_devices() returns for the board as it is now wired.
   // `skip_unplugged` (the .SNA KCDV chunk) leaves out every peripheral that
   // is not plugged in; load_devices leaves a device the blob has no record
-  // for exactly as it is.
+  // for exactly as it is. Live host attachments have no serialization
+  // callbacks and disconnect on successful load.
   std::vector<uint8_t> save_devices(bool skip_unplugged = false) const;
   bool load_devices(const std::vector<uint8_t>& blob,
                     std::string* why = nullptr);
@@ -452,6 +456,8 @@ class Machine {
   // whether an AmDrum sits on the expansion port.
   void set_digiblaster(bool on) { digiblaster_ = on; }
   // The host's stereo width and channel B settings, 0-100 percent each.
+  // Caller owns the optional trace. Attach for a frame at a time.
+  void set_psg_trace(PsgTrace* trace) { trace_ = trace; }
   void set_audio_mix(PsgMix mix) { au_mix_wanted_ = mix; }
   void set_amdrum(bool plugged) { amdrum_set_plugged(&addev_, plugged); }
 
@@ -573,7 +579,8 @@ class Machine {
   void feed_tape_line_in();    // clock one queued live line-in level in
   void service_taps(
       const Bus& committed);  // fire firmware-vector taps this cycle
-  void accumulate_audio();    // one PSG sample + analog DACs + stereo emit
+  PsgTrace* trace_ = nullptr;
+  void accumulate_audio();  // one PSG sample + analog DACs + stereo emit
   void accumulate_audio_bulk(uint32_t k);  // k level-stable steps at once —
                                            // same arithmetic, boundary-exact
   // What accumulate_audio_bulk() needs only while the mix is not the default.
@@ -616,7 +623,7 @@ class Machine {
   // Writable-flux DSK overlay (Stage 2): synthesized from the SCP at insert and
   // owned here, it is the FDC's mutable `image`; the caller's SCP stays the
   // pristine source. Empty when drive A holds a DSK or a read-only flux dump.
-  std::vector<uint8_t> flux_dsk_;
+  std::vector<uint8_t> flux_dsk_[2];
   Device gdev_{}, cdev_{}, pdev_{}, sdev_{}, mdev_{}, vdev_{}, zdev_{}, fdev_{},
       prdev_{}, tdev_{}, prtdev_{}, addev_{}, mfdev_{}, axdev_{}, swdev_{},
       sfdev_{}, m4dev_{}, adev_{}, rsdev_{}, pldev_{}, lgdev_{};

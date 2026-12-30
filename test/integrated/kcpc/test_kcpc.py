@@ -157,15 +157,17 @@ class Core:
     def client(self) -> KcpcClient:
         return KcpcClient(self.binary_port, timeout=IO_TIMEOUT_S)
 
-    def ipc(self, command: str) -> str:
-        """One text IPC command on its own connection."""
+    def ipc(self, command: str, *, lines: int = 1) -> str:
+        """Read at least the requested lines, even across TCP packets."""
         port = int(self.manifest['ports.ipc'])
         try:
             with socket.create_connection(('127.0.0.1', port),
                                           timeout=IO_TIMEOUT_S) as sock:
                 sock.sendall((command + '\n').encode())
                 buf = b''
-                while b'\n' not in buf:
+                while buf.count(b'\n') < lines:
+                    if buf.startswith(b'ERR ') and b'\n' in buf:
+                        break
                     chunk = sock.recv(65536)
                     if not chunk:
                         break
@@ -359,7 +361,7 @@ def test_manifest_port_and_hello() -> None:
                                   | kc.CAP_FB_INFO | kc.CAP_FB_SHM
                                   | kc.CAP_MEDIA
                                   | kc.CAP_SNAPSHOT | kc.CAP_CONFIG
-                                  | kc.CAP_GUN), (
+                                  | kc.CAP_GUN | kc.CAP_SCOPES), (
                 f'caps {hello.caps:#x}')
 
             m = hello.machine
@@ -3836,6 +3838,37 @@ def run_to(c: KcpcClient, addr: int) -> kc.Event:
     return event
 
 
+def test_scope_read() -> None:
+    with Core() as core, controller(core, 'scope') as c, \
+            observer(core, 'scope reader', kc.CLASS_MEDIA) as watcher:
+        wait_for_ready(c)
+        pause_core(core, c)
+        assert watcher.hello_reply.caps & kc.CAP_SCOPES
+        empty = watcher.scope_read(kc.SCOPE_TAPE)
+        assert not empty['offsets'] and not empty['bits']
+        watcher.scope_read(kc.SCOPE_PSG)
+        assert core.ipc('step frame 4').startswith('OK')
+        full = watcher.scope_read(kc.SCOPE_PSG)
+        assert full['stamp'].paused and full['end'] >= 40000
+        assert len(full['wave']) == 40000 and len(full['history']) >= 24
+        assert list(full['reg']) == list(c.chip_get(kc.CHIP_PSG).reg)
+        short = c.scope_read(kc.SCOPE_PSG, 3)
+        assert short['wave'] == full['wave'][-3:]
+        assert short['history'] == full['history'][-18:]
+        tape = Path(os.path.realpath(core.tmpdir)) / 'indexed.cdt'
+        tape.write_bytes(b'ZXTape!\x1a\x01\x0d' + b'\x20\xe8\x03' * 260)
+        c.media_insert(kc.SLOT_TAPE, str(tape))
+        c.tape_control(kc.TAPE_SEEK, 257)
+        info = watcher.scope_read(kc.SCOPE_TAPE)
+        assert info['deck'].block == 257 and info['deck'].blocks == 260, info
+        assert info['offsets'] == list(range(0, 768, 3))
+        tail = watcher.scope_read(kc.SCOPE_TAPE, first_block=256)
+        assert tail['offsets'] == [768, 771, 774, 777], tail
+        refused(kc.OUT_OF_RANGE, 'past end of tape', watcher.scope_read,
+                kc.SCOPE_TAPE, 0, 261)
+        refused(kc.BAD_PAYLOAD, 'unknown scope', watcher.scope_read, 3)
+
+
 def test_chip_get_matches_the_text_ipc() -> None:
     """Acceptance 1: CHIP_GET of the CRTC, the Gate Array and the PSG equals
     the text IPC's `regs crtc|ga|psg`, field for field, at the same paused
@@ -4595,6 +4628,11 @@ ASIC_CODE = bytes([
     0x22, 0x20, 0x64,                       # LD (&6420),HL   border = &321
     0x3E, 0x37,                             # LD A,&37
     0x32, 0x00, 0x68,                       # LD (&6800),A    PRI line &37
+    0x32, 0x01, 0x68,                       # LD (&6801),A    split line 55
+    0x3E, 0x34,                             # LD A,&34
+    0x32, 0x03, 0x68,                       # LD (&6803),A    low byte first
+    0x3E, 0xD2,                             # LD A,&D2
+    0x32, 0x02, 0x68,                       # LD (&6802),A    dump masks to &1234
     0x01, 0xA0, 0x7F,                       # LD BC,&7FA0
     0xED, 0x49,                             # OUT (C),C   RMR2: page out
     0x18, 0xFE,                             # JR $
@@ -4632,7 +4670,7 @@ def test_asic_state_and_register_page() -> None:
                                          kc.ASIC_PAGE_SIZE)
         assert len(page) == kc.ASIC_PAGE_SIZE and stamp == asic.stamp, stamp
         # `asic palette`: 32 entries 'penN=0GRB' / 'inkN=0GRB'.
-        resp = core.ipc('asic palette')
+        resp = core.ipc('asic palette', lines=2)
         assert resp.startswith('OK'), resp
         text = [int(entry.split('=')[1], 16) for entry in resp.split()[1:]]
         assert len(text) == 32, resp
@@ -4641,6 +4679,9 @@ def test_asic_state_and_register_page() -> None:
                 for i in range(32)]
         assert ours == text, (ours, text)
         assert ours[1] == 0xC5A and ours[16] == 0x321, ours
+        # Read the split back from the Device even after paging it out.
+        dump = core.ipc('regs asic', lines=4)
+        assert 'split_line=55 split_addr=1234' in dump.splitlines(), dump
         # What the layout carries decoded is what the page holds raw.
         assert page[0x2800] == asic.pri_line, page[0x2800:0x2808].hex()
 
@@ -5567,6 +5608,7 @@ TESTS: List[Callable[[], None]] = [
     test_mouse_needs_a_mouse_and_moves_the_amx_counters,
     test_gun_needs_a_gun_and_moves_the_light_pen,
     test_input_needs_control_and_is_checked,
+    test_scope_read,
     test_chip_get_matches_the_text_ipc,
     test_fdc_chip_and_media_events,
     test_asic_state_and_register_page,

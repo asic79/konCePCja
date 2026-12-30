@@ -431,7 +431,6 @@ void paint_border_cell(video_state* v, const GateArrayRegs* g, uint8_t* px,
   }
 }
 
-// Each character: did a CPU write to sprite pixel RAM land since the last
 // one?  It lands before this character is painted (a write in microsecond j
 // is applied before cell j's render, both tiers), and the sprite it wrote
 // loses its pixels in this character's second quarter.

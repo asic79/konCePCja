@@ -32,7 +32,8 @@
 // Frames. The pump copies the ring's latest frame into ONE buffer of its
 // own, whose address never changes, and hands that buffer to the FrameSink
 // (the presenter caches its view of the frame by address, beads-3sp.2). The
-// sink runs on the pump, or on the session thread for refresh_and_copy(),
+// sink runs on the pump, or on the session thread for refresh_and_copy()
+// and to blank the picture when connecting to a different process,
 // never on both at once: it runs with frame_mutex_ held. So a slow sink (the
 // window rebuilt for fullscreen) holds up what needs that lock on the
 // session thread too: opening or closing the ring (a reconnect, a ring
@@ -144,9 +145,9 @@ struct Status {
   std::uint64_t input_sent = 0;  // input requests the core took, all time
   std::uint64_t input_dropped = 0;  // input not sent (see "Input"), all time
   DropReason last_drop = DropReason::kNone;  // why input was last dropped
-  // Why the link is down, why there is no ring, or the last refusal. With
-  // `ring` set it can only be a refusal made since the ring opened.
+  // Link or frame-ring failure. A command can fail independently of it.
   std::string why;
+  std::string command_error;  // cleared by a successful command or disconnect
 
   bool is_controller() const {
     return link == Link::kConnected && client_id != 0 &&
@@ -296,7 +297,7 @@ class Session {
   kcpc::Status refresh_and_copy(std::vector<std::uint8_t>& rgb24,
                                 std::uint64_t& seq, bool& paused,
                                 int timeout_ms);
-  // The frame shown last, copied; false before the first.
+  // The frame shown last, copied. False until this core has shown one.
   bool copy_shown(std::vector<std::uint8_t>& rgb24, std::uint64_t& seq,
                   bool& paused) const;
   // Wakes the session thread for its service (a window asked for data the
@@ -325,6 +326,7 @@ class Session {
   // Asks the pump to show the ring's latest frame, even the one shown.
   void request_show();
   void close_ring();
+  void clear_previous_frame();
   // `why` says why the link went down, when it does.
   bool connect_once(std::string& why);
   void serve(std::string& why);
@@ -338,7 +340,7 @@ class Session {
   // Notes why the ring is not open, logged only when the reason changes.
   void ring_down(const std::string& why);
   void run_job(Job& job);
-  kcpc::Result run_command(Command command);
+  kcpc::Result run_command(Command command, bool paused);
   // Reads the ring's latest frame into shown_ and hands it to the sink;
   // `force` shows it even when it is the frame already shown. False when no
   // whole frame was read (none yet, lapped, no ring). Takes frame_mutex_.
@@ -419,6 +421,7 @@ class Session {
   // read by the session thread, which subscribes with it.
   std::uint32_t wanted_interval_ = 1;
   // What on_event() and the pump noted for the session thread.
+  bool resync_pending_ = false;   // RUN_STATE after lost events
   bool wake_pending_ = false;     // wake(): the service has work
   std::uint64_t run_events_ = 0;  // EVT_STOPPED and EVT_RESUMED seen
   // The one frame buffer the sink is handed (its address never changes once

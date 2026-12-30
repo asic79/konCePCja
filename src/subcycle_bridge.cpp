@@ -2,6 +2,13 @@
 
 #include "subcycle_bridge.h"
 
+#include "chip_view.h"
+
+#ifdef KONCPC_ULTRA
+#include "session_recording.h"
+#include "ultra_ports.h"
+#endif
+
 #ifdef KONCPC_SDL
 #include <SDL3/SDL.h>
 #endif
@@ -128,6 +135,9 @@ constexpr uint8_t kFirstIdeUnit = 2;
 constexpr uint32_t kNoTapeSeek = ~uint32_t{0};
 
 struct Bridge {
+#ifdef KONCPC_ULTRA
+  std::unique_ptr<UltraPorts> ultra;
+#endif
   subcycle::Machine machine;
   std::vector<uint8_t> fb;  // RGB24 native frame the machine renders into
   HostPresenter presenter;  // the frame -> host surface conversion's caches
@@ -299,11 +309,6 @@ std::vector<uint8_t> read_file(const std::string& path) {
   std::vector<uint8_t> bytes;
   if (!disc_read_file(path, bytes)) bytes.clear();  // half a file is none
   return bytes;
-}
-
-bool ends_with(const std::string& s, const char* suffix) {
-  const size_t n = std::strlen(suffix);
-  return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
 }
 
 // Lowercased 4-char extension (".dsk", ".scp", ...) of `path`, or "" if too
@@ -587,6 +592,17 @@ bool fit_ide_images(Bridge& b, std::string& failed) {
 }
 }  // namespace
 
+#ifdef KONCPC_ULTRA
+static UltraPorts::Local ultra_local(const Bridge& b, bool serial) {
+  return {serial,
+          b.m4_loaded,
+          g_symbiface.enabled,
+          CPC.mf2 != 0 && !b.mf2rom.empty(),
+          g_amdrum.enabled,
+          CPC.phazer_emulation == PhazerType::AmstradMagnumPhaser};
+}
+#endif
+
 bool subcycle_bridge_start(const unsigned char* power_on_ram,
                            size_t power_on_ram_len) {
   g_bridge.tier_env_pinned = std::getenv("KONCPC_TIER") != nullptr ||
@@ -610,6 +626,7 @@ bool subcycle_bridge_start(const unsigned char* power_on_ram,
   // The Machine outlives a rebuild: a Silicon Disc the last one had must go
   // when it is off now, or its banks stay in place of the RAM there.
   if (!g_silicon_disc.enabled) b.machine.enable_silicon_disc(false);
+  audio_scope_reset();
   if (!b.machine.build(b.rom.data(), b.rom.size())) {
     LOG_ERROR("subcycle engine: cannot load system ROM "
               << rom_file << " (" << b.rom.size() << " bytes)");
@@ -714,11 +731,11 @@ bool subcycle_bridge_start(const unsigned char* power_on_ram,
   attach_host_tape(b);
   const t_slot slot_a = slot_copy(CPC.driveA);
   const t_slot slot_b = slot_copy(CPC.driveB);
-  if (!slot_a.file.empty()) {
+  if (!slot_a.file.empty() && drive_takes_image(0)) {
     // Every flux container (.ipf/.raw/.scp/.hfe/.a2r) goes through the unified
     // content-sniffing dispatcher (flux::to_scp) into an in-memory SCP capture
     // so the sub-cycle FDC plays it as flux, weak bits included. A .dsk is
-    // played as sectors. Flux is drive-A-only (fdc.cpp sel_media). For a
+    // played as sectors. For a
     // CAPS-encoder IPF, to_scp reads the host's driveA, which the slot loader
     // already ipf_load-ed (loadSlots ran before subcycle_bridge_start).
     std::string ext;  // the INNER extension when the slot file is a .zip
@@ -754,11 +771,8 @@ bool subcycle_bridge_start(const unsigned char* power_on_ram,
     }
   }
 
-  // Drive B (unit 1): DSK only — the CPC's second drive has no flux path, and
-  // the FDC's flux capture is drive-A-only (fdc.cpp sel_media). Loaded at
-  // engine build when the app already routed a second image to CPC.driveB
-  // (two-disk CLI, config slot_b).
-  if (!slot_b.file.empty() && !ends_with(slot_b.file, ".scp")) {
+  // B can serve a second side-0 flux capture in an Ultra image slot.
+  if (!slot_b.file.empty() && drive_takes_image(1)) {
     std::string ext_b;
     std::string entry_b;
     b.media_stamp[1] = disc_file_stamp(slot_b.file);
@@ -767,10 +781,17 @@ bool subcycle_bridge_start(const unsigned char* power_on_ram,
     const bool resumed = take_kept_disc(b, 1, slot_b.file, entry_b, kept);
     if (resumed) {
       b.media_b = std::move(kept.bytes);
+      ext_b = kept.ext;
       b.media_stamp[1] = kept.stamp;
       b.media_keeps_file[1] = !kept.fits_its_file;
     }
-    if (!b.media_b.empty() && b.machine.insert_disk(b.media_b, 1)) {
+    const bool flux =
+        (ext_b == ".hfe" || ext_b == ".scp") && drive_takes_flux(1);
+    if (flux)
+      b.media_b = flux::to_scp(b.media_b.data(), b.media_b.size(), ext_b);
+    if (!b.media_b.empty() &&
+        (flux ? b.machine.insert_flux(b.media_b.data(), b.media_b.size(), 1)
+              : b.machine.insert_disk(b.media_b, 1))) {
       b.media_path[1] = slot_b.file;
       b.media_entry[1] = entry_b;
       if (resumed) fdc_media_mark_unsaved_unit(b.machine.fdc(), 1);
@@ -811,6 +832,21 @@ bool subcycle_bridge_start(const unsigned char* power_on_ram,
         },
         reinterpret_cast<void*>(bdos_hook));
   }
+
+#ifdef KONCPC_ULTRA
+  // The extra device automatically selects Faithful in recompose_active().
+  // Keep the attachment alive for as long as the board references it.
+  b.ultra.reset();
+  if (g_session.state() == SessionState::IDLE) {
+    b.ultra = UltraPorts::from_environment(
+        ultra_local(b, g_serial_interface.get_config().enabled));
+    if (b.ultra && board_add(b.machine.board(), b.ultra->device()) < 0) {
+      std::fprintf(stderr, "CoPyCat Ultra disabled: board full\n");
+      b.ultra.reset();
+    }
+    if (b.ultra) b.ultra->attach_drives(b.machine.fdc());
+  }
+#endif
 
   // The first frame's tier, now: the composition as plugged above, and the
   // policy with the breakpoints already loaded.
@@ -1246,6 +1282,9 @@ void sync_peripheral_flags(Bridge& b) {
   // the bit-serial plotter Device; other backends use rs232 + host bridge.
   {
     const SerialConfig sc = g_serial_interface.get_config();
+#ifdef KONCPC_ULTRA
+    if (b.ultra) b.ultra->check_local(ultra_local(b, sc.enabled));
+#endif
     if (sc.enabled && sc.backend_type == SerialBackendType::Plotter) {
       b.machine.set_serial_plotter(true, sc.baud_rate);
       // The plotter Device consumes the bytes itself; detach the rs232 host
@@ -1548,10 +1587,9 @@ std::vector<uint8_t>* disc_buffer(Bridge& b, uint8_t unit) {
   size_t len = 0;
   if (fdc_media_image_unit(b.machine.fdc(), unit, len) == nullptr)
     return nullptr;
-  if (unit != 0) return &b.media_b;
-  return fdc_media_flux_scp(b.machine.fdc(), len) != nullptr
-             ? &b.machine.flux_overlay()
-             : &b.media;
+  if (fdc_media_flux_scp(b.machine.fdc(), len, unit) != nullptr)
+    return &b.machine.flux_overlay(unit);
+  return unit ? &b.media_b : &b.media;
 }
 
 // Around a tier bench slice: the machine as it is now, and with it the media,
@@ -1879,8 +1917,7 @@ void subcycle_bridge_sync_chip_views() {
   CRTC.addr = cr.ma;
   CRTC.reg5 = cr.vta;
   CRTC.sl_count = static_cast<unsigned char>(cr.scanline);
-  // Plus PRI scanline (asic_debug reads CRTC.interrupt_sl; 0 = PRI off,
-  // as on the classic machines).
+  // Plus PRI scanline (0 = PRI off, as on the classic machines).
   {
     AsicRegs ar{};
     asic_peek(b.machine.asic(), &ar);
@@ -2054,18 +2091,6 @@ int subcycle_bridge_debug_sync() {
   }
 
   subcycle_bridge_sync_chip_views();
-
-  PsgRegs ps{};
-  psg_peek(b.machine.psg(), &ps);
-
-  // Feed the DevTools PSG oscilloscope. One sample per debug-sync (per frame),
-  // not per PSG tick: this is a cheap "is it making noise, and roughly how
-  // loud" strip, and the sync seam is the only place that already holds a
-  // coherent PSG peek. Amplitudes are the per-channel level the chip is
-  // actually driving (0..31), sign-extended to the scope's int16 so the plot
-  // has something to scale.
-  g_psg_scope.push(ps.chan_level[0], ps.chan_level[1], ps.chan_level[2],
-                   ps.env_level);
 
   auto commit_real_stop = [&](const ProbeHit& hit) {
     if (!b.pending_real_stop) return true;  // a KONCPC_WAITBREAK
@@ -2241,8 +2266,17 @@ void subcycle_bridge_write_back_discs() {
   pgx_release(b);
 }
 
+#ifdef KONCPC_ULTRA
+void subcycle_bridge_disconnect_ultra() {
+  if (g_bridge.ultra) g_bridge.ultra->stop();
+}
+#endif
+
 void subcycle_bridge_stop() {
   Bridge& b = g_bridge;
+#ifdef KONCPC_ULTRA
+  subcycle_bridge_disconnect_ultra();
+#endif
   pgx_write_pending(b, true);  // a commit the last frame's sync has not written
   // A swap still queued belongs to this machine: left waiting, it would put
   // a disc as it was read earlier over the one the next machine starts with.
@@ -2296,7 +2330,7 @@ void subcycle_bridge_insert_media(std::vector<uint8_t> bytes, bool flux,
                                   uint64_t saves_seen,
                                   const DiscFileStamp* as_read) {
   Bridge& b = g_bridge;
-  if (!b.active || bytes.empty()) return;
+  if (!b.active || bytes.empty() || !drive_takes_image(unit)) return;
   PendingSwap swap;
   swap.stamp = as_read != nullptr ? *as_read : disc_file_stamp(path);
   swap.kind = flux ? PendingMedia::kFlux : PendingMedia::kDisk;
@@ -2322,36 +2356,31 @@ void subcycle_bridge_insert_tape(std::vector<uint8_t> bytes) {
   b.swap_queued.store(true, std::memory_order_release);
 }
 
-void subcycle_bridge_refresh_asic_view() {
-  // NOLINTNEXTLINE(misc-const-correctness): clang-tidy FP — variable is mutated
-  // (out-param/compound-assign/loop/reference)
-  Bridge& b = g_bridge;
-  if (!b.active) return;
-  const Device* ad = b.machine.asic();
+void capture_asic_view(const Device* ad, asic_t& view) {
   AsicRegs ar{};
   asic_peek(ad, &ar);
-  asic.locked = ar.locked != 0;
-  asic.lockSeqPos = asic_lock_pos(ad);
-  asic.hscroll = ar.hscroll;
-  asic.vscroll = ar.vscroll;
-  asic.extend_border = ar.extend_border != 0;
-  asic.split_line = ar.split_line;
-  asic.split_addr = ar.split_addr;
-  asic.interrupt_vector = ar.int_vector;
-  asic.raster_interrupt = ar.pri_line != 0;
+  view.locked = ar.locked != 0;
+  view.lockSeqPos = asic_lock_pos(ad);
+  view.hscroll = ar.hscroll;
+  view.vscroll = ar.vscroll;
+  view.extend_border = ar.extend_border != 0;
+  view.split_line = ar.split_line;
+  view.split_addr = ar.split_addr;
+  view.interrupt_vector = ar.int_vector;
+  view.raster_interrupt = ar.pri_line != 0;
   for (int i = 0; i < 16; ++i) {
     uint16_t x = 0, y = 0;
     uint8_t mx = 0, my = 0;
     asic_vid_sprite_attr(ad, i, &x, &y, &mx, &my);
-    asic.sprites_x[i] = static_cast<int16_t>(x);
-    asic.sprites_y[i] = static_cast<int16_t>(y);
-    asic.sprites_mag_x[i] = mx;
-    asic.sprites_mag_y[i] = my;
+    view.sprites_x[i] = static_cast<int16_t>(x);
+    view.sprites_y[i] = static_cast<int16_t>(y);
+    view.sprites_mag_x[i] = mx;
+    view.sprites_mag_y[i] = my;
     for (int sx = 0; sx < 16; ++sx)
       for (int sy = 0; sy < 16; ++sy) {
         const uint8_t pix = asic_vid_sprite_pixel(ad, i, sx, sy);
         // View convention (asic_debug): palette index + 16, 0 = transparent.
-        asic.sprites[i][sx][sy] = pix ? static_cast<byte>(pix + 16) : 0;
+        view.sprites[i][sx][sy] = pix ? static_cast<byte>(pix + 16) : 0;
       }
   }
   for (int c = 0; c < 3; ++c) {
@@ -2359,18 +2388,25 @@ void subcycle_bridge_refresh_asic_view() {
     uint8_t pre = 0, en = 0, irq = 0;
     asic_dma_regs(ad, c, &src, &pre, &en);
     asic_dma_debug(ad, c, &loop, &loops, &pause, &ticks, &irq);
-    asic.dma.ch[c].source_address = src;
-    asic.dma.ch[c].loop_address = loop;
-    asic.dma.ch[c].prescaler = pre;
-    asic.dma.ch[c].enabled = en != 0;
-    asic.dma.ch[c].interrupt = irq != 0;
-    asic.dma.ch[c].pause_ticks = pause;
-    asic.dma.ch[c].tick_cycles = static_cast<byte>(ticks);
-    asic.dma.ch[c].loops = loops;
+    view.dma.ch[c].source_address = src;
+    view.dma.ch[c].loop_address = loop;
+    view.dma.ch[c].prescaler = pre;
+    view.dma.ch[c].enabled = en != 0;
+    view.dma.ch[c].interrupt = irq != 0;
+    view.dma.ch[c].pause_ticks = pause;
+    view.dma.ch[c].tick_cycles = static_cast<byte>(ticks);
+    view.dma.ch[c].loops = loops;
   }
-  // Register-page snapshot (asic_debug's palette dump reads it).
-  for (int off = 0; off < 0x4000; ++off)
-    pbRegisterPage[off] = asic_page_peek(ad, static_cast<uint16_t>(off));
+  view.pri_line = ar.pri_line;
+  view.dcsr = asic_page_peek(ad, 0x2C0F);
+  asic_page_copy(ad, 0x2400, view.palette, sizeof(view.palette));
+}
+
+void subcycle_bridge_refresh_asic_view() {
+  if (!g_bridge.active) return;
+  const auto* ad = g_bridge.machine.asic();
+  capture_asic_view(ad, asic);
+  if (pbRegisterPage) asic_page_copy(ad, 0, pbRegisterPage, 0x4000);
 }
 
 void subcycle_bridge_eject_tape() {
@@ -2406,6 +2442,7 @@ void subcycle_bridge_attach_rom_slot(int slot, const uint8_t* rom16k) {
 }
 
 void subcycle_bridge_eject_media(uint8_t unit) {
+  if (!drive_takes_image(unit)) return;
   Bridge& b = g_bridge;
   if (!b.active) return;
   drop_disc_rename(b, unit);
@@ -2437,6 +2474,7 @@ bool subcycle_bridge_pull_drive_view(uint8_t unit) {
 }
 
 bool subcycle_bridge_push_drive_view(uint8_t unit) {
+  if (!drive_takes_image(unit)) return false;
   Bridge& b = g_bridge;
   if (!b.active) return false;
   unit = unit & 1;
@@ -2454,7 +2492,7 @@ bool subcycle_bridge_push_drive_view(uint8_t unit) {
   const uint8_t* cur = fdc_media_image_unit(b.machine.fdc(), unit, cur_len);
   size_t scp_len = 0;
   const bool flux =
-      unit == 0 && fdc_media_flux_scp(b.machine.fdc(), scp_len) != nullptr;
+      fdc_media_flux_scp(b.machine.fdc(), scp_len, unit) != nullptr;
 
   if (flux) {
     if (cur != nullptr && cur_len == bytes.size()) {
@@ -2558,7 +2596,7 @@ bool disc_in_drive(Bridge& b, uint8_t unit, DiscToSave& d) {
   d.entry = b.media_entry[unit];
   d.stamp = b.media_stamp[unit];
   size_t scp_len = 0;
-  if (unit == 0 && fdc_media_flux_scp(b.machine.fdc(), scp_len) != nullptr) {
+  if (fdc_media_flux_scp(b.machine.fdc(), scp_len, unit) != nullptr) {
     if (!disc_flux_image(b.machine.fdc(), d)) return false;
     if (b.media_keeps_file[unit]) d.fits_its_file = false;
     return true;
@@ -2651,7 +2689,7 @@ void save_kept_discs(Bridge& b, bool last_chance) {
 
 // A disc kept in memory because no file took it, wanted again: it goes back
 // in the drive instead of what its file holds. Not when the file was
-// replaced since; it is another disc then. Drive B plays no flux.
+// replaced since; it is another disc then.
 bool take_kept_disc(Bridge& b, uint8_t unit, const std::string& path,
                     const std::string& entry, DiscToSave& out) {
   if (b.kept_discs.empty()) return false;  // the stamp reads the whole file
@@ -2660,7 +2698,7 @@ bool take_kept_disc(Bridge& b, uint8_t unit, const std::string& path,
     --it;  // the newest first
     if (it->unit >= kFirstIdeUnit) continue;
     if (!disc_same_file(it->path, path) || it->entry != entry) continue;
-    if (unit != 0 && it->ext != ".dsk") continue;
+    if (!drive_takes_flux(unit) && it->ext != ".dsk") continue;
     if (now.exists && now != it->stamp) continue;
     out = std::move(*it);
     b.kept_discs.erase(it);
@@ -2705,10 +2743,11 @@ bool refresh_incoming_disc(Bridge& b, uint8_t unit, PendingSwap& in) {
 void apply_disc_swap(Bridge& b, uint8_t unit, PendingSwap in) {
   const char* drive = unit == 0 ? "A" : "B";
   if (in.kind == PendingMedia::kNone) return;
-  if (in.kind == PendingMedia::kFlux && unit != 0) {
+  if (!drive_takes_image(unit) ||
+      (in.kind == PendingMedia::kFlux && !drive_takes_flux(unit))) {
     // Reject BEFORE touching the drive's buffer: the FDC still holds it, and
     // replacing it here would dangle that pointer.
-    LOG_ERROR("subcycle engine: flux is drive-A-only — swap ignored");
+    LOG_ERROR("subcycle engine: drive does not accept this image");
     return;
   }
   // the outgoing disc keeps its writes
@@ -2735,7 +2774,7 @@ void apply_disc_swap(Bridge& b, uint8_t unit, PendingSwap in) {
   b.media_stamp[unit] = in.stamp;
   b.media_keeps_file[unit] = in.keeps_file;
   const bool flux = in.kind == PendingMedia::kFlux;
-  const bool ok = flux ? b.machine.insert_flux(buf.data(), buf.size())
+  const bool ok = flux ? b.machine.insert_flux(buf.data(), buf.size(), unit)
                        : b.machine.insert_disk(buf, unit);
   if (ok) {
     if (unsaved) fdc_media_mark_unsaved_unit(b.machine.fdc(), unit);
@@ -2889,10 +2928,24 @@ const std::vector<int16_t>& subcycle_bridge_frame(const uint8_t rows[16],
   // When the frame began, for pacing_thread (a paced frame only).
   const uint64_t frame_start = limit ? host_perf_counter() : 0;
 
+#ifdef KONCPC_ULTRA
+  // Speculative frames must never reach physical outputs. A session replay
+  // or recording must be independent of real-time hardware and USB delays.
+  const bool allow_bench = !b.ultra;
+  if (b.ultra) {
+    if (g_session.state() != SessionState::IDLE) b.ultra->disconnect();
+    b.bench_want.store(0, std::memory_order_relaxed);
+    b.bench_tier = -1;
+  }
+#else
+  constexpr bool allow_bench = true;
+#endif
+
   // Tier benchmark slice (before the real frame: last frame's audio is
   // consumed, and the real frame repaints the whole framebuffer after us).
   // Not while the CPU waits for the M4: load_devices() ends such a command.
-  if ((b.bench_want.load(std::memory_order_relaxed) != 0 ||
+  if (allow_bench &&
+      (b.bench_want.load(std::memory_order_relaxed) != 0 ||
        b.bench_tier >= 0) &&
       !b.machine.m4_cpu_held()) {
     using RT = subcycle::Machine::RunTier;
@@ -2945,10 +2998,19 @@ const std::vector<int16_t>& subcycle_bridge_frame(const uint8_t rows[16],
 
   // The whole keyboard, every frame: inherits SDL, autotype, IPC and session
   // input for free — they all end in the app's published matrix.
-  for (uint8_t row = 0; row < 16; ++row) b.machine.set_key_row(row, rows[row]);
+  for (uint8_t row = 0; row < 16; ++row) {
+#ifdef KONCPC_ULTRA
+    const uint8_t columns = b.ultra ? b.ultra->keys(row, rows[row]) : rows[row];
+#else
+    const uint8_t columns = rows[row];
+#endif
+    b.machine.set_key_row(row, columns);
+  }
 
   apply_tier_policy(b);
 
+  auto* trace = audio_scope_begin(host_ticks_ms());
+  b.machine.set_psg_trace(trace);
   // The probe stops run_frame EARLY on every candidate hit. Acknowledge the
   // hits the condition rejects and run on within this frame, or each would
   // cost a whole host frame.
@@ -3001,6 +3063,9 @@ const std::vector<int16_t>& subcycle_bridge_frame(const uint8_t rows[16],
                              segment.end());
     }
   }
+
+  b.machine.set_psg_trace(nullptr);
+  if (trace) audio_scope_end(b.machine.psg(), completed);
 
   // Every whole frame goes to the frame ring, read or not (beads-0ir.2): the
   // canonical frame as the machine drew it, before the host blit, so a reader

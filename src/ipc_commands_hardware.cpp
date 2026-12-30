@@ -24,6 +24,7 @@
 #include "disk_format.h"
 #include "disk_sector_editor.h"
 #include "flux_save.h"
+#include "hw/fdc.h"
 #include "hw_views.h"
 #include "ipc_args_testable.h"
 #include "ipc_commands.h"
@@ -65,7 +66,8 @@ std::string cmd_asic(const Words& parts, const std::string& /*line*/) {
     }
     if (idx < 0 || idx > 15)
       return "ERR 400 sprite index out of range (0-15)\n";
-    return asic_reply([idx] { return asic_dump_sprite(idx); });
+    return asic_reply(
+        [idx](const asic_t& view) { return asic_dump_sprite(view, idx); });
   }
   if (parts[1] == "palette") {
     return asic_reply(asic_dump_palette);
@@ -79,7 +81,8 @@ std::string cmd_asic(const Words& parts, const std::string& /*line*/) {
         return "ERR 400 bad-args (asic dma <0-2>)\n";
       }
       if (ch < 0 || ch > 2) return "ERR 400 DMA channel out of range (0-2)\n";
-      return asic_reply([ch] { return asic_dump_dma_channel(ch); });
+      return asic_reply(
+          [ch](const asic_t& view) { return asic_dump_dma_channel(view, ch); });
     }
     return asic_reply(asic_dump_dma);
   }
@@ -99,6 +102,25 @@ std::string cmd_disk(const Words& parts, const std::string& /*line*/) {
     for (const auto& n : names) resp << " " << n;
     resp << "\n";
     return resp.str();
+  }
+  // Helper: resolve drive letter to unit (0=A, 1=B) or -1.
+  auto resolve_unit = [&](const std::string& letter) -> int {
+    if (letter.empty()) return -1;
+    char const c =
+        static_cast<char>(std::toupper(static_cast<unsigned char>(letter[0])));
+    if (c == 'A') return 0;
+    if (c == 'B') return 1;
+    return -1;
+  };
+  // These tools edit the host's image. Only the guest 765 path can
+  // request a physical write, including a format.
+  if (parts[1] != "new" && parts[1] != "status") {
+    const size_t drive_arg = parts[1] == "sector" ? 3 : 2;
+    if (parts.size() > drive_arg) {
+      const int unit = resolve_unit(parts[drive_arg]);
+      if (unit >= 0 && !drive_takes_image(unit))
+        return "ERR 409 drive is disabled or reserved for hardware\n";
+    }
   }
   if (parts[1] == "format") {
     if (parts.size() < 4)
@@ -139,15 +161,6 @@ std::string cmd_disk(const Words& parts, const std::string& /*line*/) {
     if (!err.empty()) return "ERR " + err + "\n";
     return "OK\n";
   }
-  // Helper: resolve drive letter to unit (0=A, 1=B) or -1.
-  auto resolve_unit = [&](const std::string& letter) -> int {
-    if (letter.empty()) return -1;
-    char const c =
-        static_cast<char>(std::toupper(static_cast<unsigned char>(letter[0])));
-    if (c == 'A') return 0;
-    if (c == 'B') return 1;
-    return -1;
-  };
   auto disk_caps = [&](int unit) -> FluxSaveCaps {
     if (subcycle_bridge_active()) return flux_save_caps(unit);
     FluxSaveCaps caps;
@@ -464,7 +477,12 @@ std::string cmd_disk(const Words& parts, const std::string& /*line*/) {
     // idle so caps match the disc the agent thinks is mounted.
     subcycle_bridge_apply_pending_media();
     const FluxSaveCaps caps = disk_caps(unit);
+    const auto* fdc = subcycle_bridge_fdc();
+    const bool external =
+        !drive_takes_image(unit) && fdc && fdc_media_present_unit(fdc, unit);
     lease.restore_run_state();
+    if (external)
+      return "OK present=1 backing=physical can_dsk=0 can_scp=0 can_hfe=0\n";
     const char* backing = "empty";
     if (caps.present) backing = caps.can_scp ? "flux" : "sector";
     std::ostringstream resp;
@@ -715,7 +733,8 @@ std::string cmd_plotter(const Words& parts, const std::string& /*line*/) {
     PlotterViewStatus pv;
     if (!plotter_view_status(pv)) return err_with_context(409, "z80-not-idle");
     ss << "OK pen=" << pv.pen << " pen_down=" << (pv.pen_down ? 1 : 0)
-       << " x=" << pv.x << " y=" << pv.y << " segments=" << pv.segments << "\n";
+       << " x=" << pv.x << " y=" << pv.y << " segments=" << pv.segments
+       << " page_overflow=" << (pv.page_overflow ? 1 : 0) << "\n";
     return ss.str();
   }
   if (parts[1] == "export") {
@@ -1104,7 +1123,8 @@ void register_hardware_commands() {
       "plotter status | plotter export [path] | plotter clear",
       "HP-GL plotter emulation",
       "Query and control the HP 7470A plotter emulation.\n"
-      "  status: Show pen position, pen up/down, selected pen, segment count.\n"
+      "  status: Show pen position, pen up/down, selected pen, segment count "
+      "and page_overflow (1 if drawing was truncated).\n"
       "  export: Export current drawing to SVG (default: plotter_output.svg).\n"
       "          On failure: ERR 500 export-failed "
       "<cannot-open|write-error|machine-busy> <reason>.\n"

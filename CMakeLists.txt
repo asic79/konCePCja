@@ -204,6 +204,16 @@ target_link_libraries(koncepcja_lib PUBLIC
     ZLIB::ZLIB
 )
 
+# Opt in to the CoPyCat host. No driver, checkout or USB access in normal builds.
+set(KONCPC_ULTRA_DIR "" CACHE PATH "CoPyCat sim/host/ultra client directory")
+if(KONCPC_ULTRA_DIR)
+    find_package(Threads REQUIRED)
+    target_sources(koncepcja_lib PRIVATE "${KONCPC_ULTRA_DIR}/client.cpp")
+    target_include_directories(koncepcja_lib PUBLIC "${KONCPC_ULTRA_DIR}")
+    target_compile_definitions(koncepcja_lib PUBLIC KONCPC_ULTRA)
+    target_link_libraries(koncepcja_lib PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+endif()
+
 # ── Compile definitions ──────────────────────────────────
 if(GIT_HASH)
     target_compile_definitions(koncepcja_lib PUBLIC HASH="${GIT_HASH}")
@@ -302,6 +312,26 @@ set_source_files_properties(${VENDOR_TEXTEDITOR_SOURCES} PROPERTIES
 # ── Main executable ──────────────────────────────────────
 add_executable(koncepcja main.cpp)
 target_link_libraries(koncepcja PRIVATE koncepcja_lib)
+
+# Only the separately packaged Windows installer links WinSparkle. Leave
+# its settings off the rest of the library, so repackaging the static ZIP
+# build recompiles just the updater and relinks the executable.
+if(KONCPC_WINSPARKLE_DIR)
+    if(NOT MSVC OR NOT KONCPC_RELEASE_BUILD OR NOT KONCPC_BUILD_MODERN_UI)
+        message(FATAL_ERROR "WinSparkle needs a Windows release with the UI")
+    endif()
+    if(NOT KONCPC_SPARKLE_KEY MATCHES "^[A-Za-z0-9+/]+=$")
+        message(FATAL_ERROR "Missing Sparkle EdDSA public key")
+    endif()
+    set_property(SOURCE src/updater_generic.cpp APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${KONCPC_WINSPARKLE_DIR}/include")
+    set_property(SOURCE src/updater_generic.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS KONCPC_WINSPARKLE_KEY="${KONCPC_SPARKLE_KEY}")
+    # winsparkle.h also names the import library with pragma comment(lib).
+    target_link_directories(koncepcja PRIVATE
+        "${KONCPC_WINSPARKLE_DIR}/${CMAKE_GENERATOR_PLATFORM}/Release")
+    target_link_libraries(koncepcja PRIVATE WinSparkle)
+endif()
 
 # tools/fb_dump: copies the latest frame out of a running core's frame ring
 # (beads-0ir.3, docs/protocol/fb-ring-v1.md). Plain C, no emulator headers;
